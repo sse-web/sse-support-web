@@ -1,0 +1,118 @@
+{
+  "service": "SSE Support",
+  "generatedAt": "2026-12-04T01:52:37.539705Z",
+  "endpoints": [
+    {
+      "method": "GET",
+      "path": "/api/apps",
+      "service": "SSE Support",
+      "description": "List all SSE apps & websites supported by SSE Support with deep-link slugs.",
+      "protected": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/auth/callback/sse",
+      "service": "SSE Support",
+      "description": "Read auth / callback / sse (SSE Support).",
+      "protected": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/auth/login",
+      "service": "SSE Support",
+      "description": "Read auth / login (SSE Support).",
+      "protected": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/logout",
+      "service": "SSE Support",
+      "description": "Create / submit auth / logout (SSE Support).",
+      "protected": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/bugs/[code]/upvote",
+      "service": "SSE Support",
+      "description": "Toggle \"Affects Me (+1)\" upvote on a public bug report or feature request.",
+      "protected": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/bugs",
+      "service": "SSE Support",
+      "description": "List public bug reports and feature requests across SSE apps.",
+      "protected": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/discord-guilds",
+      "service": "SSE Support",
+      "description": "List the signed-in user's Discord servers for attaching server context to bug reports.",
+      "protected": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/endpoints",
+      "service": "SSE Support",
+      "description": "Auto-discovered list of all SSE Support API URLs and HTTP methods.",
+      "protected": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/health",
+      "service": "SSE Support",
+      "description": "Health and MongoDB connectivity check for SSE Support.",
+      "protected": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/me",
+      "service": "SSE Support",
+      "description": "Read me (SSE Support).",
+      "protected": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/tickets/[code]/messages",
+      "service": "SSE Support",
+      "description": "Post a reply or internal staff note on an active support ticket thread.",
+      "protected": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/tickets/[code]",
+      "service": "SSE Support",
+      "description": "View, update status/severity/visibility, or delete a specific support ticket.",
+      "protected": true
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/tickets/[code]",
+      "service": "SSE Support",
+      "description": "View, update status/severity/visibility, or delete a specific support ticket.",
+      "protected": true
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/tickets/[code]",
+      "service": "SSE Support",
+      "description": "View, update status/severity/visibility, or delete a specific support ticket.",
+      "protected": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/tickets",
+      "service": "SSE Support",
+      "description": "List user or staff support tickets and submit new bug reports or support requests.",
+      "protected": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/tickets",
+      "service": "SSE Support",
+      "description": "List user or staff support tickets and submit new bug reports or support requests.",
+      "protected": true
+    }
+  ]
+}
