@@ -1,7 +1,6 @@
 import { MongoClient, type Db, type Document } from "mongodb";
 import { attachDatabasePool } from "@vercel/functions";
 
-const uri = (process.env.MONGODB_URI || "mongodb://127.0.0.1:27017").trim();
 const dbName = (process.env.MONGODB_DB_NAME || "sse_support").trim();
 
 declare global {
@@ -13,30 +12,45 @@ declare global {
   var _sseSupportIndexesReady: Promise<void> | undefined;
 }
 
-function createClient(): MongoClient {
-  const client = new MongoClient(uri, {
-    maxPoolSize: 10,
-    minPoolSize: 0,
-    maxIdleTimeMS: 60_000,
-    serverSelectionTimeoutMS: 15_000,
-    connectTimeoutMS: 10_000,
-    socketTimeoutMS: 30_000,
-    appName: "SSE-Support-Web",
-  });
-  attachDatabasePool(client);
-  return client;
-}
+function getNormalizedMongoUri(): string {
+  const raw = (process.env.MONGODB_URI || "")
+    .trim()
+    .replace(/^MONGODB_URI=/i, "")
+    .replace(/^["']|["']$/g, "")
+    .trim();
 
-export const mongoClient: MongoClient =
-  globalThis._sseSupportMongoClient ??
-  (globalThis._sseSupportMongoClient = createClient());
-
-export async function getMongoClient(): Promise<MongoClient> {
-  if (!process.env.MONGODB_URI || !process.env.MONGODB_URI.trim()) {
+  if (!raw) {
     throw new Error("MONGODB_URI is not configured in environment variables.");
   }
+  if (!/^mongodb(\+srv)?:\/\//i.test(raw)) {
+    throw new Error(
+      'MONGODB_URI must start with "mongodb://" or "mongodb+srv://".'
+    );
+  }
+  return raw;
+}
+
+function getOrCreateClient(): MongoClient {
+  if (!globalThis._sseSupportMongoClient) {
+    const client = new MongoClient(getNormalizedMongoUri(), {
+      maxPoolSize: 10,
+      minPoolSize: 0,
+      maxIdleTimeMS: 60_000,
+      serverSelectionTimeoutMS: 15_000,
+      connectTimeoutMS: 10_000,
+      socketTimeoutMS: 30_000,
+      appName: "SSE-Support-Web",
+    });
+    attachDatabasePool(client);
+    globalThis._sseSupportMongoClient = client;
+  }
+  return globalThis._sseSupportMongoClient;
+}
+
+export async function getMongoClient(): Promise<MongoClient> {
+  const client = getOrCreateClient();
   if (!globalThis._sseSupportMongoPromise) {
-    globalThis._sseSupportMongoPromise = mongoClient.connect().catch((err) => {
+    globalThis._sseSupportMongoPromise = client.connect().catch((err) => {
       globalThis._sseSupportMongoPromise = undefined;
       throw err;
     });
