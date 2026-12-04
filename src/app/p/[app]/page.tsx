@@ -50,7 +50,11 @@ export default async function DirectAppSupportPage({
   try {
     const { tickets } = await getSupportCollections();
     const docs = await tickets
-      .find({ isPublic: true, appSlug: app.slug })
+      .find({
+        isPublic: true,
+        appSlug: app.slug,
+        type: { $in: ["bug", "feature"] },
+      })
       .sort({ updatedAt: -1 })
       .limit(8)
       .toArray();
@@ -107,7 +111,7 @@ export default async function DirectAppSupportPage({
               </p>
 
               {(sp.server || sp.serverName) && (
-                <div className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-500/35 bg-indigo-500/10 px-3 py-1 text-[11px] font-semibold text-indigo-300">
+                <div className="inline-flex flex-wrap items-center gap-1.5 rounded-xl border border-indigo-500/35 bg-indigo-500/10 px-3 py-1 text-[11px] font-semibold text-indigo-400">
                   <Server className="h-3.5 w-3.5" />
                   Discord Server Context Attached:{" "}
                   <strong>{sp.serverName || sp.server}</strong>
@@ -138,10 +142,10 @@ export default async function DirectAppSupportPage({
           >
             <Bug className="h-5 w-5 text-rose-400" />
             <div>
-              <div className="text-sm font-extrabold text-white">
+              <div className="sp-text-primary text-sm font-extrabold">
                 Report a Bug
               </div>
-              <p className="mt-0.5 text-[11px] text-slate-300">
+              <p className="sp-text-secondary mt-0.5 text-[11px]">
                 Something broken in {app.name}? Send steps &amp; screenshots.
               </p>
             </div>
@@ -153,10 +157,10 @@ export default async function DirectAppSupportPage({
           >
             <Headphones className="h-5 w-5 text-indigo-400" />
             <div>
-              <div className="text-sm font-extrabold text-white">
+              <div className="sp-text-primary text-sm font-extrabold">
                 Get Private Support
               </div>
-              <p className="mt-0.5 text-[11px] text-slate-300">
+              <p className="sp-text-secondary mt-0.5 text-[11px]">
                 Setup help, bot permissions, or account troubleshooting.
               </p>
             </div>
@@ -168,10 +172,10 @@ export default async function DirectAppSupportPage({
           >
             <Lightbulb className="h-5 w-5 text-violet-400" />
             <div>
-              <div className="text-sm font-extrabold text-white">
+              <div className="sp-text-primary text-sm font-extrabold">
                 Request a Feature
               </div>
-              <p className="mt-0.5 text-[11px] text-slate-300">
+              <p className="sp-text-secondary mt-0.5 text-[11px]">
                 Suggest improvements or new commands for {app.name}.
               </p>
             </div>
@@ -183,10 +187,10 @@ export default async function DirectAppSupportPage({
           >
             <ShieldAlert className="h-5 w-5 text-amber-400" />
             <div>
-              <div className="text-sm font-extrabold text-white">
+              <div className="sp-text-primary text-sm font-extrabold">
                 Security / Privacy
               </div>
-              <p className="mt-0.5 text-[11px] text-slate-300">
+              <p className="sp-text-secondary mt-0.5 text-[11px]">
                 Private channel for account recovery or vulnerability reports.
               </p>
             </div>
@@ -228,7 +232,7 @@ export default async function DirectAppSupportPage({
           </div>
 
           {knownIssues.length === 0 ? (
-            <div className="sp-card rounded-2xl p-6 text-center text-xs text-slate-400">
+            <div className="sp-card sp-text-muted rounded-2xl p-6 text-center text-xs">
               No public bugs currently reported for {app.name}. Found something?
               Click <strong>Report a Bug</strong> above.
             </div>
@@ -248,11 +252,11 @@ export default async function DirectAppSupportPage({
                       <StatusPill status={issue.status} />
                       <SeverityPill severity={issue.severity} />
                     </div>
-                    <div className="sp-text-primary truncate text-xs font-bold">
+                    <div className="sp-text-primary truncate text-xs font-bold" title={issue.title}>
                       {issue.title}
                     </div>
                   </div>
-                  <div className="flex shrink-0 items-center gap-2 text-[11px] text-slate-400">
+                  <div className="sp-text-muted flex shrink-0 items-center gap-2 text-[11px]">
                     <span>▲ {issue.upvoteCount}</span>
                     <ArrowRight className="h-3.5 w-3.5" />
                   </div>

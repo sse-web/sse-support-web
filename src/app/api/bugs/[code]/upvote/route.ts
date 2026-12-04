@@ -1,4 +1,5 @@
 // @route-desc: Toggle "Affects Me (+1)" upvote on a public bug report or feature request.
+import { safeDecodeParam } from "@/lib/params";
 import { NextResponse } from "next/server";
 import { getSession } from "@/lib/auth";
 import { getSupportCollections } from "@/lib/mongodb";
@@ -22,7 +23,7 @@ export async function POST(
   if (!guard.ok) return guard.response;
 
   const { code } = await context.params;
-  const ticketCode = decodeURIComponent(code).trim().toUpperCase();
+  const ticketCode = safeDecodeParam(code).trim().toUpperCase();
   const { tickets } = await getSupportCollections();
   const doc = await tickets.findOne({ ticketCode, isPublic: true });
   if (!doc) {
@@ -34,21 +35,30 @@ export async function POST(
     : [];
   const already = upvoters.includes(sess.user.sub);
 
-  if (already) {
-    await tickets.updateOne(
-      { _id: doc._id },
-      { $pull: { upvoterIds: sess.user.sub } as never }
-    );
-  } else {
-    await tickets.updateOne(
-      { _id: doc._id },
-      { $addToSet: { upvoterIds: sess.user.sub } }
-    );
-  }
+  // Apply the toggle atomically and read the resulting array back, so the
+  // returned count is the real post-update count rather than a stale-read guess
+  // (two voters at once would otherwise both report the same number).
+  const updated = already
+    ? await tickets.findOneAndUpdate(
+        { _id: doc._id },
+        { $pull: { upvoterIds: sess.user.sub } as never },
+        { returnDocument: "after", projection: { upvoterIds: 1 } }
+      )
+    : await tickets.findOneAndUpdate(
+        { _id: doc._id },
+        { $addToSet: { upvoterIds: sess.user.sub } },
+        { returnDocument: "after", projection: { upvoterIds: 1 } }
+      );
+
+  const finalCount = Array.isArray(updated?.upvoterIds)
+    ? updated.upvoterIds.length
+    : already
+      ? Math.max(0, upvoters.length - 1)
+      : upvoters.length + 1;
 
   return NextResponse.json({
     ok: true,
     upvoted: !already,
-    upvoteCount: already ? Math.max(0, upvoters.length - 1) : upvoters.length + 1,
-  });
+    upvoteCount: finalCount,
+  }, { headers: { "Cache-Control": "no-store" } });
 }

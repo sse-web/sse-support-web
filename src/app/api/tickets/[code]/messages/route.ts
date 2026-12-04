@@ -1,4 +1,5 @@
 // @route-desc: Post a reply or internal staff note on an active support ticket thread.
+import { safeDecodeParam } from "@/lib/params";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getAppBaseUrl, getSession } from "@/lib/auth";
@@ -37,7 +38,7 @@ export async function POST(
   if (!guard.ok) return guard.response;
 
   const { code } = await context.params;
-  const ticketCode = decodeURIComponent(code).trim().toUpperCase();
+  const ticketCode = safeDecodeParam(code).trim().toUpperCase();
   const { tickets, messages } = await getSupportCollections();
   const doc = await tickets.findOne({ ticketCode });
   if (!doc) {

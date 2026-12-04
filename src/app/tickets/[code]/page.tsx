@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import {
@@ -15,8 +15,11 @@ import {
   ShieldCheck,
   ThumbsUp,
   Trash2,
+  X,
 } from "lucide-react";
+import { Select, type SelectOption } from "@/components/Select";
 import { SeverityPill, StatusPill, TypePill } from "@/components/TicketBadges";
+import { safeDecode } from "@/lib/hooks";
 import type {
   SupportMessageDTO,
   SupportTicketDTO,
@@ -24,10 +27,26 @@ import type {
   TicketStatus,
 } from "@/lib/types";
 
+const STATUS_OPTIONS: SelectOption[] = [
+  { value: "open", label: "Open" },
+  { value: "investigating", label: "Investigating" },
+  { value: "waiting_user", label: "Waiting for User" },
+  { value: "resolved", label: "Resolved" },
+  { value: "closed", label: "Closed" },
+];
+
+const SEVERITY_OPTIONS: SelectOption[] = [
+  { value: "low", label: "Low" },
+  { value: "medium", label: "Medium" },
+  { value: "high", label: "High" },
+  { value: "critical", label: "Critical" },
+];
+
 export default function TicketDetailPage() {
   const params = useParams<{ code: string }>();
   const router = useRouter();
-  const code = decodeURIComponent(params.code || "");
+  // A malformed %-sequence in the URL would make decodeURIComponent throw and crash the page.
+  const code = safeDecode(params.code || "");
 
   const [ticket, setTicket] = useState<SupportTicketDTO | null>(null);
   const [messages, setMessages] = useState<SupportMessageDTO[]>([]);
@@ -35,45 +54,63 @@ export default function TicketDetailPage() {
   const [canManage, setCanManage] = useState(false);
 
   const [loading, setLoading] = useState(true);
+  // `error` = the ticket could not be loaded (full-page state).
+  // `actionError` = a reply / update / delete failed (inline banner; the
+  // ticket stays on screen so the user does not lose their draft).
   const [error, setError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [voting, setVoting] = useState(false);
+  const actionErrorRef = useRef<HTMLDivElement>(null);
   const [replyText, setReplyText] = useState("");
   const [internalNote, setInternalNote] = useState(false);
   const [sending, setSending] = useState(false);
   const [busyAction, setBusyAction] = useState(false);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await fetch(`/api/tickets/${encodeURIComponent(code)}`, {
-        cache: "no-store",
-        credentials: "include",
-      });
-      const j = await res.json();
-      if (!res.ok) {
-        setError(j.error || "Could not load ticket.");
-        return;
+  // `silent` reloads (after replying / updating) must not swap the whole page
+  // for the skeleton — that wipes scroll position and flashes the UI.
+  const load = useCallback(
+    async (silent = false) => {
+      if (!silent) setLoading(true);
+      setError(null);
+      try {
+        const res = await fetch(`/api/tickets/${encodeURIComponent(code)}`, {
+          cache: "no-store",
+          credentials: "include",
+        });
+        const j = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          setError(j.error || "Could not load ticket.");
+          return;
+        }
+        setTicket(j.ticket);
+        setMessages(j.messages || []);
+        setCanReply(Boolean(j.canReply));
+        setCanManage(Boolean(j.canManage));
+      } catch {
+        setError("Network error while loading ticket.");
+      } finally {
+        setLoading(false);
       }
-      setTicket(j.ticket);
-      setMessages(j.messages || []);
-      setCanReply(Boolean(j.canReply));
-      setCanManage(Boolean(j.canManage));
-    } catch {
-      setError("Network error while loading ticket.");
-    } finally {
-      setLoading(false);
-    }
-  }, [code]);
+    },
+    [code]
+  );
 
   useEffect(() => {
     void load();
   }, [load]);
 
-  async function sendReply(e: React.FormEvent) {
-    e.preventDefault();
-    if (!replyText.trim()) return;
+  useEffect(() => {
+    if (actionError) {
+      actionErrorRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  }, [actionError]);
+
+  async function sendReply(e?: React.FormEvent) {
+    e?.preventDefault();
+    if (sending || !replyText.trim()) return;
     setSending(true);
-    setError(null);
+    setActionError(null);
     try {
       const res = await fetch(
         `/api/tickets/${encodeURIComponent(code)}/messages`,
@@ -87,14 +124,16 @@ export default function TicketDetailPage() {
           }),
         }
       );
-      const j = await res.json();
+      const j = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setError(j.error || "Could not post reply.");
+        setActionError(j.error || "Could not post reply.");
         return;
       }
       setReplyText("");
       setInternalNote(false);
-      await load();
+      await load(true);
+    } catch {
+      setActionError("Network error while posting your reply.");
     } finally {
       setSending(false);
     }
@@ -107,6 +146,7 @@ export default function TicketDetailPage() {
     assignToMe?: boolean;
   }) {
     setBusyAction(true);
+    setActionError(null);
     try {
       const res = await fetch(`/api/tickets/${encodeURIComponent(code)}`, {
         method: "PATCH",
@@ -114,34 +154,59 @@ export default function TicketDetailPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-      if (res.ok) await load();
+      if (!res.ok) {
+        const j = await res.json().catch(() => ({}));
+        setActionError(j.error || "Could not update the ticket.");
+        return;
+      }
+      await load(true);
+    } catch {
+      setActionError("Network error while updating the ticket.");
     } finally {
       setBusyAction(false);
     }
   }
 
   async function handleUpvote() {
-    if (!ticket) return;
-    const res = await fetch(
-      `/api/bugs/${encodeURIComponent(ticket.ticketCode)}/upvote`,
-      { method: "POST", credentials: "include" }
-    );
-    if (res.status === 401) {
-      router.push(`/sign-in?next=${encodeURIComponent(`/tickets/${ticket.ticketCode}`)}`);
-      return;
+    if (!ticket || voting) return;
+    setVoting(true);
+    try {
+      const res = await fetch(
+        `/api/bugs/${encodeURIComponent(ticket.ticketCode)}/upvote`,
+        { method: "POST", credentials: "include" }
+      );
+      if (res.status === 401) {
+        router.push(
+          `/sign-in?next=${encodeURIComponent(`/tickets/${ticket.ticketCode}`)}`
+        );
+        return;
+      }
+      if (res.ok) await load(true);
+    } catch {
+      setActionError("Network error while updating your vote.");
+    } finally {
+      setVoting(false);
     }
-    if (res.ok) await load();
   }
 
   async function deleteTicket() {
-    if (!confirm(`Permanently delete ticket ${code}?`)) return;
     setBusyAction(true);
+    setActionError(null);
     try {
       const res = await fetch(`/api/tickets/${encodeURIComponent(code)}`, {
         method: "DELETE",
         credentials: "include",
       });
-      if (res.ok) router.push("/staff");
+      if (res.ok) {
+        router.push("/staff");
+        return;
+      }
+      const j = await res.json().catch(() => ({}));
+      setActionError(j.error || "Could not delete the ticket.");
+      setConfirmDelete(false);
+    } catch {
+      setActionError("Network error while deleting the ticket.");
+      setConfirmDelete(false);
     } finally {
       setBusyAction(false);
     }
@@ -171,9 +236,16 @@ export default function TicketDetailPage() {
           >
             My Tickets
           </Link>
+          <button
+            type="button"
+            onClick={() => void load()}
+            className="sp-inset sp-text-primary rounded-xl px-4 py-2 text-xs font-bold hover:border-indigo-500"
+          >
+            Retry
+          </button>
           <a
             href={`/api/auth/login?next=${encodeURIComponent(`/tickets/${code}`)}`}
-            className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white"
+            className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-500"
           >
             Sign In
           </a>
@@ -197,9 +269,11 @@ export default function TicketDetailPage() {
           <button
             type="button"
             onClick={() => void handleUpvote()}
-            className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-1.5 text-xs font-bold transition ${
+            disabled={voting}
+            aria-pressed={Boolean(ticket.viewerUpvoted)}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-1.5 text-xs font-bold transition disabled:opacity-60 ${
               ticket.viewerUpvoted
-                ? "border-indigo-500 bg-indigo-600/20 text-indigo-300"
+                ? "border-indigo-500 bg-indigo-600/20 text-indigo-400"
                 : "sp-card sp-text-secondary hover:border-indigo-500"
             }`}
           >
@@ -208,6 +282,27 @@ export default function TicketDetailPage() {
           </button>
         )}
       </div>
+
+      {actionError && (
+        <div
+          ref={actionErrorRef}
+          role="alert"
+          className="flex items-start justify-between gap-3 rounded-2xl border border-rose-500/40 bg-rose-500/10 p-3.5 text-xs text-rose-400"
+        >
+          <span className="flex items-start gap-2">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+            {actionError}
+          </span>
+          <button
+            type="button"
+            onClick={() => setActionError(null)}
+            aria-label="Dismiss"
+            className="shrink-0 rounded-md p-0.5 hover:bg-rose-500/20"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         {/* Main Conversation Column */}
@@ -232,11 +327,11 @@ export default function TicketDetailPage() {
               )}
             </div>
 
-            <h1 className="sp-text-primary text-xl font-black leading-snug">
+            <h1 className="sp-text-primary break-words text-xl font-black leading-snug">
               {ticket.title}
             </h1>
 
-            <p className="sp-text-secondary whitespace-pre-wrap text-xs leading-relaxed sm:text-sm">
+            <p className="sp-text-secondary whitespace-pre-wrap break-words text-xs leading-relaxed sm:text-sm">
               {ticket.description}
             </p>
 
@@ -287,7 +382,7 @@ export default function TicketDetailPage() {
                 <div className="flex flex-wrap gap-2">
                   {ticket.attachments.map((url, idx) => (
                     <a
-                      key={url}
+                      key={`${idx}-${url}`}
                       href={url}
                       target="_blank"
                       rel="noreferrer"
@@ -341,11 +436,14 @@ export default function TicketDetailPage() {
                         </span>
                       )}
                     </div>
-                    <span className="sp-text-muted font-mono text-[10px]">
+                    <span
+                      suppressHydrationWarning
+                      className="sp-text-muted font-mono text-[10px]"
+                    >
                       {new Date(m.createdAt).toLocaleString()}
                     </span>
                   </div>
-                  <p className="sp-text-secondary mt-2 whitespace-pre-wrap text-xs leading-relaxed">
+                  <p className="sp-text-secondary mt-2 whitespace-pre-wrap break-words text-xs leading-relaxed">
                     {m.body}
                   </p>
                 </div>
@@ -363,6 +461,14 @@ export default function TicketDetailPage() {
                   rows={3}
                   value={replyText}
                   onChange={(e) => setReplyText(e.target.value)}
+                  maxLength={4000}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+                      e.preventDefault();
+                      void sendReply();
+                    }
+                  }}
+                  aria-label={internalNote ? "Internal note" : "Reply"}
                   placeholder={
                     internalNote
                       ? "Write a private internal note (invisible to reporter)..."
@@ -370,6 +476,12 @@ export default function TicketDetailPage() {
                   }
                   className="sp-input w-full rounded-2xl px-3.5 py-2.5 text-xs"
                 />
+                <div className="sp-text-muted -mt-1 flex justify-between text-[10px]">
+                  <span className="hidden sm:inline">Tip: Ctrl/⌘ + Enter to send</span>
+                  <span className="ml-auto tabular-nums">
+                    {replyText.length}/4000
+                  </span>
+                </div>
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   {canManage ? (
                     <label className="sp-text-secondary flex items-center gap-2 text-xs">
@@ -491,44 +603,41 @@ export default function TicketDetailPage() {
               </div>
 
               <div>
-                <label className="sp-text-muted mb-1 block text-[11px] font-semibold">
+                <label
+                  htmlFor="ticket-status"
+                  className="sp-text-muted mb-1 block text-[11px] font-semibold"
+                >
                   Status
                 </label>
-                <select
+                <Select
+                  id="ticket-status"
+                  ariaLabel="Ticket status"
+                  size="sm"
                   disabled={busyAction}
                   value={ticket.status}
-                  onChange={(e) =>
-                    void patchTicket({ status: e.target.value as TicketStatus })
-                  }
-                  className="sp-input w-full rounded-xl px-3 py-2 text-xs font-bold"
-                >
-                  <option value="open">Open</option>
-                  <option value="investigating">Investigating</option>
-                  <option value="waiting_user">Waiting for User</option>
-                  <option value="resolved">Resolved</option>
-                  <option value="closed">Closed</option>
-                </select>
+                  options={STATUS_OPTIONS}
+                  onChange={(v) => void patchTicket({ status: v as TicketStatus })}
+                />
               </div>
 
               <div>
-                <label className="sp-text-muted mb-1 block text-[11px] font-semibold">
+                <label
+                  htmlFor="ticket-severity"
+                  className="sp-text-muted mb-1 block text-[11px] font-semibold"
+                >
                   Severity
                 </label>
-                <select
+                <Select
+                  id="ticket-severity"
+                  ariaLabel="Ticket severity"
+                  size="sm"
                   disabled={busyAction}
                   value={ticket.severity}
-                  onChange={(e) =>
-                    void patchTicket({
-                      severity: e.target.value as TicketSeverity,
-                    })
+                  options={SEVERITY_OPTIONS}
+                  onChange={(v) =>
+                    void patchTicket({ severity: v as TicketSeverity })
                   }
-                  className="sp-input w-full rounded-xl px-3 py-2 text-xs font-bold"
-                >
-                  <option value="low">Low</option>
-                  <option value="medium">Medium</option>
-                  <option value="high">High</option>
-                  <option value="critical">Critical</option>
-                </select>
+                />
               </div>
 
               <div className="flex flex-col gap-2 pt-1">
@@ -542,15 +651,47 @@ export default function TicketDetailPage() {
                     ? "Make Private (Hide from /bugs)"
                     : "Publish to Known Bugs (/bugs)"}
                 </button>
-                <button
-                  type="button"
-                  disabled={busyAction}
-                  onClick={() => void deleteTicket()}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-xs font-bold text-rose-400 hover:bg-rose-500/20"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  Delete Ticket
-                </button>
+                {confirmDelete ? (
+                  <div className="space-y-2 rounded-xl border border-rose-500/40 bg-rose-500/10 p-3">
+                    <p className="text-[11px] font-semibold text-rose-400">
+                      Permanently delete {code} and all its messages? This
+                      cannot be undone.
+                    </p>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        disabled={busyAction}
+                        onClick={() => void deleteTicket()}
+                        className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-rose-600 px-3 py-2 text-xs font-bold text-white hover:bg-rose-500 disabled:opacity-60"
+                      >
+                        {busyAction ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Trash2 className="h-3.5 w-3.5" />
+                        )}
+                        Yes, delete
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyAction}
+                        onClick={() => setConfirmDelete(false)}
+                        className="sp-inset sp-text-secondary rounded-lg px-3 py-2 text-xs font-bold hover:border-indigo-500"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={busyAction}
+                    onClick={() => setConfirmDelete(true)}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-xs font-bold text-rose-400 hover:bg-rose-500/20 disabled:opacity-60"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Delete Ticket
+                  </button>
+                )}
               </div>
             </div>
           )}

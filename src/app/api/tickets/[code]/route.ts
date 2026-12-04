@@ -1,4 +1,5 @@
 // @route-desc: View, update status/severity/visibility, or delete a specific support ticket.
+import { safeDecodeParam } from "@/lib/params";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getAppBaseUrl, getSession } from "@/lib/auth";
@@ -30,7 +31,7 @@ export async function GET(
   if (!guard.ok) return guard.response;
 
   const { code } = await context.params;
-  const ticketCode = decodeURIComponent(code).trim().toUpperCase();
+  const ticketCode = safeDecodeParam(code).trim().toUpperCase();
   const { tickets, messages } = await getSupportCollections();
   const doc = await tickets.findOne({ ticketCode });
   if (!doc) {
@@ -83,7 +84,7 @@ export async function PATCH(
   if (!guard.ok) return guard.response;
 
   const { code } = await context.params;
-  const ticketCode = decodeURIComponent(code).trim().toUpperCase();
+  const ticketCode = safeDecodeParam(code).trim().toUpperCase();
   const { tickets } = await getSupportCollections();
   const doc = await tickets.findOne({ ticketCode });
   if (!doc) {
@@ -157,7 +158,7 @@ export async function DELETE(
   if (!guard.ok) return guard.response;
 
   const { code } = await context.params;
-  const ticketCode = decodeURIComponent(code).trim().toUpperCase();
+  const ticketCode = safeDecodeParam(code).trim().toUpperCase();
   const { tickets, messages } = await getSupportCollections();
 
   await Promise.all([

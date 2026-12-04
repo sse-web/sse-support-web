@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   ArrowRight,
@@ -9,8 +9,10 @@ import {
   MessageSquare,
   Plus,
   Search,
+  X,
 } from "lucide-react";
 import { SeverityPill, StatusPill, TypePill } from "@/components/TicketBadges";
+import { useDebouncedValue } from "@/lib/hooks";
 import type { SupportTicketDTO } from "@/lib/types";
 
 export default function MyTicketsPage() {
@@ -19,32 +21,45 @@ export default function MyTicketsPage() {
   const [unauth, setUnauth] = useState(false);
   const [status, setStatus] = useState("all");
   const [query, setQuery] = useState("");
+  const [failed, setFailed] = useState(false);
+  const debouncedQuery = useDebouncedValue(query, 300);
 
+  // Abort superseded requests so stale responses never overwrite newer results.
+  const abortRef = useRef<AbortController | null>(null);
   const load = useCallback(async () => {
+    abortRef.current?.abort();
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
     setLoading(true);
+    setFailed(false);
     try {
       const qs = new URLSearchParams({ scope: "mine" });
       if (status !== "all") qs.set("status", status);
-      if (query.trim()) qs.set("q", query.trim());
+      if (debouncedQuery.trim()) qs.set("q", debouncedQuery.trim());
       const res = await fetch(`/api/tickets?${qs.toString()}`, {
         cache: "no-store",
         credentials: "include",
+        signal: ctrl.signal,
       });
       if (res.status === 401) {
         setUnauth(true);
+        setLoading(false);
         return;
       }
-      if (res.ok) {
-        const j = await res.json();
-        setTickets(j.tickets || []);
-      }
-    } finally {
+      if (!res.ok) throw new Error("bad response");
+      const j = await res.json();
+      setTickets(j.tickets || []);
+      setLoading(false);
+    } catch (err) {
+      if ((err as Error).name === "AbortError") return;
+      setFailed(true);
       setLoading(false);
     }
-  }, [status, query]);
+  }, [status, debouncedQuery]);
 
   useEffect(() => {
     void load();
+    return () => abortRef.current?.abort();
   }, [load]);
 
   if (unauth) {
@@ -100,16 +115,15 @@ export default function MyTicketsPage() {
             { id: "investigating", label: "Investigating" },
             { id: "waiting_user", label: "Waiting Reply" },
             { id: "resolved", label: "Resolved" },
+            { id: "closed", label: "Closed" },
           ].map((s) => (
             <button
               key={s.id}
               type="button"
               onClick={() => setStatus(s.id)}
-              className={`rounded-xl px-3 py-1.5 text-xs font-bold transition ${
-                status === s.id
-                  ? "bg-indigo-600 text-white"
-                  : "sp-card sp-text-muted hover:text-white"
-              }`}
+              data-active={status === s.id}
+              aria-pressed={status === s.id}
+              className="sp-chip rounded-xl px-3 py-1.5 text-xs font-bold"
             >
               {s.label}
             </button>
@@ -122,8 +136,19 @@ export default function MyTicketsPage() {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search SSE-1001 or title..."
-            className="sp-input w-full rounded-xl py-2 pl-8 pr-3 text-xs"
+            aria-label="Search your tickets"
+            className="sp-input w-full rounded-xl py-2 pl-8 pr-8 text-xs"
           />
+          {query && (
+            <button
+              type="button"
+              onClick={() => setQuery("")}
+              aria-label="Clear search"
+              className="sp-text-muted absolute right-2 top-2 rounded-md p-0.5 hover:text-[var(--sp-text-primary)]"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
         </div>
       </div>
 
@@ -133,6 +158,17 @@ export default function MyTicketsPage() {
             <div key={n} className="sp-card h-24 animate-pulse rounded-2xl" />
           ))}
         </div>
+      ) : failed ? (
+        <div className="sp-card rounded-3xl p-10 text-center text-xs">
+          <p className="sp-text-muted">Could not load your tickets.</p>
+          <button
+            type="button"
+            onClick={() => void load()}
+            className="mt-3 rounded-xl bg-indigo-600 px-4 py-2 font-bold text-white hover:bg-indigo-500"
+          >
+            Try again
+          </button>
+        </div>
       ) : tickets.length === 0 ? (
         <div className="sp-card rounded-3xl p-10 text-center">
           <Inbox className="mx-auto mb-3 h-10 w-10 text-indigo-400" />
@@ -140,11 +176,13 @@ export default function MyTicketsPage() {
             No Tickets Found
           </div>
           <p className="sp-text-muted mt-1 text-xs">
-            You haven&apos;t submitted any bug reports or support requests yet.
+            {status !== "all" || debouncedQuery.trim()
+              ? "No tickets match these filters."
+              : "You haven't submitted any bug reports or support requests yet."}
           </p>
           <Link
             href="/report"
-            className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white"
+            className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-500"
           >
             <Plus className="h-4 w-4" />
             Submit Your First Ticket
@@ -170,7 +208,7 @@ export default function MyTicketsPage() {
                     {t.appName}
                   </span>
                 </div>
-                <div className="sp-text-primary truncate text-sm font-extrabold">
+                <div className="sp-text-primary break-words text-sm font-extrabold">
                   {t.title}
                 </div>
                 <div className="sp-text-muted flex flex-wrap items-center gap-3 text-[11px]">
@@ -178,7 +216,9 @@ export default function MyTicketsPage() {
                     <MessageSquare className="h-3 w-3" />
                     {t.replyCount} repl{t.replyCount === 1 ? "y" : "ies"}
                   </span>
-                  <span>Updated {new Date(t.lastReplyAt).toLocaleString()}</span>
+                  <span suppressHydrationWarning>
+                    Updated {new Date(t.lastReplyAt).toLocaleString()}
+                  </span>
                 </div>
               </div>
               <ArrowRight className="sp-text-muted h-4 w-4 shrink-0" />

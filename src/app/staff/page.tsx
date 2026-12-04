@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   ArrowRight,
@@ -10,10 +10,22 @@ import {
   Lock,
   Search,
   Wrench,
+  X,
 } from "lucide-react";
 import { CopyButton } from "@/components/CopyButton";
+import { Select, type SelectOption } from "@/components/Select";
+import { useDebouncedValue } from "@/lib/hooks";
 import { SeverityPill, StatusPill, TypePill } from "@/components/TicketBadges";
 import type { SupportAppInfo, SupportTicketDTO } from "@/lib/types";
+
+const STATUS_OPTIONS: SelectOption[] = [
+  { value: "all", label: "All Statuses" },
+  { value: "open", label: "Open" },
+  { value: "investigating", label: "Investigating" },
+  { value: "waiting_user", label: "Waiting User" },
+  { value: "resolved", label: "Resolved" },
+  { value: "closed", label: "Closed" },
+];
 
 export default function StaffDeskPage() {
   const [tab, setTab] = useState<"queue" | "links">("queue");
@@ -25,11 +37,15 @@ export default function StaffDeskPage() {
   const [status, setStatus] = useState("all");
   const [appFilter, setAppFilter] = useState("all");
   const [query, setQuery] = useState("");
+  const [failed, setFailed] = useState(false);
+  const debouncedQuery = useDebouncedValue(query, 300);
 
-  const origin =
-    typeof window !== "undefined"
-      ? window.location.origin
-      : "https://sse-support.vercel.app";
+  // Read after mount: touching window during render differs between server
+  // and client and causes a hydration mismatch.
+  const [origin, setOrigin] = useState("https://sse-support.vercel.app");
+  useEffect(() => {
+    setOrigin(window.location.origin);
+  }, []);
 
   useEffect(() => {
     fetch("/api/apps", { cache: "no-store" })
@@ -40,33 +56,52 @@ export default function StaffDeskPage() {
       .catch(() => {});
   }, []);
 
+  const appOptions = useMemo<SelectOption[]>(
+    () => [
+      { value: "all", label: "All SSE Apps" },
+      ...apps.map((a) => ({ value: a.slug, label: a.name, description: a.badge })),
+    ],
+    [apps]
+  );
+
+  // Abort superseded requests so stale responses never overwrite newer ones.
+  const abortRef = useRef<AbortController | null>(null);
   const loadQueue = useCallback(async () => {
+    abortRef.current?.abort();
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
     setLoading(true);
+    setFailed(false);
     try {
       const qs = new URLSearchParams({ scope: "staff" });
       if (status !== "all") qs.set("status", status);
       if (appFilter !== "all") qs.set("app", appFilter);
-      if (query.trim()) qs.set("q", query.trim());
+      if (debouncedQuery.trim()) qs.set("q", debouncedQuery.trim());
 
       const res = await fetch(`/api/tickets?${qs.toString()}`, {
         cache: "no-store",
         credentials: "include",
+        signal: ctrl.signal,
       });
       if (res.status === 401 || res.status === 403) {
         setForbidden(true);
+        setLoading(false);
         return;
       }
-      if (res.ok) {
-        const j = await res.json();
-        setTickets(j.tickets || []);
-      }
-    } finally {
+      if (!res.ok) throw new Error("bad response");
+      const j = await res.json();
+      setTickets(j.tickets || []);
+      setLoading(false);
+    } catch (err) {
+      if ((err as Error).name === "AbortError") return;
+      setFailed(true);
       setLoading(false);
     }
-  }, [status, appFilter, query]);
+  }, [status, appFilter, debouncedQuery]);
 
   useEffect(() => {
     void loadQueue();
+    return () => abortRef.current?.abort();
   }, [loadQueue]);
 
   if (forbidden) {
@@ -108,11 +143,9 @@ export default function StaffDeskPage() {
           <button
             type="button"
             onClick={() => setTab("queue")}
-            className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold transition ${
-              tab === "queue"
-                ? "bg-indigo-600 text-white"
-                : "sp-text-muted hover:text-white"
-            }`}
+            data-active={tab === "queue"}
+            aria-pressed={tab === "queue"}
+            className="sp-chip inline-flex items-center gap-1.5 rounded-xl border-transparent bg-transparent px-4 py-2 text-xs font-bold data-[active=true]:!border-indigo-600 data-[active=true]:!bg-indigo-600"
           >
             <Inbox className="h-3.5 w-3.5" />
             Ticket Queue ({tickets.length})
@@ -120,11 +153,9 @@ export default function StaffDeskPage() {
           <button
             type="button"
             onClick={() => setTab("links")}
-            className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold transition ${
-              tab === "links"
-                ? "bg-indigo-600 text-white"
-                : "sp-text-muted hover:text-white"
-            }`}
+            data-active={tab === "links"}
+            aria-pressed={tab === "links"}
+            className="sp-chip inline-flex items-center gap-1.5 rounded-xl border-transparent bg-transparent px-4 py-2 text-xs font-bold data-[active=true]:!border-indigo-600 data-[active=true]:!bg-indigo-600"
           >
             <Link2 className="h-3.5 w-3.5" />
             Server &amp; Website Links
@@ -136,31 +167,23 @@ export default function StaffDeskPage() {
         <div className="space-y-4">
           <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
             <div className="flex flex-wrap gap-2">
-              <select
+              <Select
+                ariaLabel="Filter by status"
+                size="sm"
                 value={status}
-                onChange={(e) => setStatus(e.target.value)}
-                className="sp-input rounded-xl px-3 py-2 text-xs font-semibold"
-              >
-                <option value="all">All Statuses</option>
-                <option value="open">Open</option>
-                <option value="investigating">Investigating</option>
-                <option value="waiting_user">Waiting User</option>
-                <option value="resolved">Resolved</option>
-                <option value="closed">Closed</option>
-              </select>
+                onChange={setStatus}
+                options={STATUS_OPTIONS}
+                className="w-44"
+              />
 
-              <select
+              <Select
+                ariaLabel="Filter by SSE app"
+                size="sm"
                 value={appFilter}
-                onChange={(e) => setAppFilter(e.target.value)}
-                className="sp-input rounded-xl px-3 py-2 text-xs font-semibold"
-              >
-                <option value="all">All SSE Apps</option>
-                {apps.map((a) => (
-                  <option key={a.slug} value={a.slug}>
-                    {a.name}
-                  </option>
-                ))}
-              </select>
+                onChange={setAppFilter}
+                options={appOptions}
+                className="w-48"
+              />
             </div>
 
             <div className="relative sm:w-64">
@@ -169,8 +192,19 @@ export default function StaffDeskPage() {
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="Search code, user, server ID..."
-                className="sp-input w-full rounded-xl py-2 pl-8 pr-3 text-xs"
+                aria-label="Search tickets"
+                className="sp-input w-full rounded-xl py-2 pl-8 pr-8 text-xs"
               />
+              {query && (
+                <button
+                  type="button"
+                  onClick={() => setQuery("")}
+                  aria-label="Clear search"
+                  className="sp-text-muted absolute right-2 top-2 rounded-md p-0.5 hover:text-[var(--sp-text-primary)]"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
             </div>
           </div>
 
@@ -179,6 +213,17 @@ export default function StaffDeskPage() {
               {[0, 1, 2].map((n) => (
                 <div key={n} className="sp-card h-24 animate-pulse rounded-2xl" />
               ))}
+            </div>
+          ) : failed ? (
+            <div className="sp-card rounded-3xl p-10 text-center text-xs">
+              <p className="sp-text-muted">Could not load the ticket queue.</p>
+              <button
+                type="button"
+                onClick={() => void loadQueue()}
+                className="mt-3 rounded-xl bg-indigo-600 px-4 py-2 font-bold text-white hover:bg-indigo-500"
+              >
+                Try again
+              </button>
             </div>
           ) : tickets.length === 0 ? (
             <div className="sp-card sp-text-muted rounded-3xl p-10 text-center text-xs">
@@ -204,13 +249,15 @@ export default function StaffDeskPage() {
                         {t.appName}
                       </span>
                     </div>
-                    <div className="sp-text-primary truncate text-sm font-extrabold">
+                    <div className="sp-text-primary break-words text-sm font-extrabold">
                       {t.title}
                     </div>
                     <div className="sp-text-muted text-[11px]">
                       By <strong>{t.reporter.name}</strong>
                       {t.context.serverId ? ` · Server ${t.context.serverId}` : ""} ·{" "}
-                      {new Date(t.lastReplyAt).toLocaleString()}
+                      <span suppressHydrationWarning>
+                        {new Date(t.lastReplyAt).toLocaleString()}
+                      </span>
                     </div>
                   </div>
                   <ArrowRight className="sp-text-muted h-4 w-4 shrink-0" />
@@ -237,10 +284,11 @@ export default function StaffDeskPage() {
 
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             {apps.map((app) => {
-              const hubUrl = `${origin}/p/${app.slug}`;
-              const bugUrl = `${origin}/report?app=${app.slug}&type=bug`;
-              const supportUrl = `${origin}/report?app=${app.slug}&type=support`;
-              const botTemplate = `${origin}/p/${app.slug}?server={guild.id}&serverName={guild.name}`;
+              const slug = encodeURIComponent(app.slug);
+              const hubUrl = `${origin}/p/${slug}`;
+              const bugUrl = `${origin}/report?app=${slug}&type=bug`;
+              const supportUrl = `${origin}/report?app=${slug}&type=support`;
+              const botTemplate = `${origin}/p/${slug}?server={guild.id}&serverName={guild.name}`;
               return (
                 <div
                   key={app.slug}

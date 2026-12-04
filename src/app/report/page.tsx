@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
@@ -17,6 +17,7 @@ import {
   ShieldAlert,
   Trash2,
 } from "lucide-react";
+import { Select, type SelectOption } from "@/components/Select";
 import type {
   SupportAppInfo,
   SupportUser,
@@ -28,6 +29,21 @@ interface GuildOption {
   id: string;
   name: string;
 }
+
+const SEVERITY_OPTIONS: SelectOption[] = [
+  { value: "low", label: "Low", description: "Minor visual issue or question" },
+  { value: "medium", label: "Medium", description: "Standard bug / support request" },
+  { value: "high", label: "High", description: "A feature is unusable" },
+  { value: "critical", label: "Critical", description: "Outage or security issue" },
+];
+
+const PLATFORM_OPTIONS: SelectOption[] = [
+  { value: "Desktop Web", label: "Desktop Web" },
+  { value: "Android Mobile", label: "Android Mobile Browser" },
+  { value: "Android APK", label: "SSE Vault Android APK" },
+  { value: "iOS Mobile", label: "iOS Mobile Browser" },
+  { value: "Discord Bot", label: "Discord Bot / Slash Command" },
+];
 
 function ReportFormInner() {
   const router = useRouter();
@@ -62,13 +78,21 @@ function ReportFormInner() {
   const [serverId, setServerId] = useState(initialServerId);
   const [serverName, setServerName] = useState(initialServerName);
   const [pageUrl, setPageUrl] = useState(initialPage);
-  const [platform, setPlatform] = useState("Web Browser");
+  const [platform, setPlatform] = useState("Desktop Web");
   const [browserInfo, setBrowserInfo] = useState("");
   const [attachmentInput, setAttachmentInput] = useState("");
   const [attachments, setAttachments] = useState<string[]>([]);
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const errorRef = useRef<HTMLDivElement>(null);
+
+  // Bring validation / server errors into view (the form is long on mobile).
+  useEffect(() => {
+    if (error) {
+      errorRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  }, [error]);
 
   useEffect(() => {
     if (typeof navigator !== "undefined") {
@@ -87,15 +111,20 @@ function ReportFormInner() {
         if (appsRes.ok) {
           const ad = await appsRes.json();
           if (Array.isArray(ad?.apps) && ad.apps.length > 0) {
-            setApps(ad.apps);
-            const matched = (ad.apps as SupportAppInfo[]).find(
-              (a) =>
-                a.slug === initialApp ||
-                a.slug.includes(initialApp) ||
-                initialApp.includes(a.slug)
-            );
-            if (matched) setAppSlug(matched.slug);
-            else if (!initialApp) setAppSlug(ad.apps[0].slug);
+            const list = ad.apps as SupportAppInfo[];
+            setApps(list);
+            // Exact match first, then a loose match. If nothing matches we MUST
+            // fall back to a real app, otherwise the <select> displays one app
+            // while state still holds an unknown slug and the wrong app is submitted.
+            const matched =
+              list.find((a) => a.slug === initialApp) ||
+              (initialApp
+                ? list.find(
+                    (a) =>
+                      a.slug.includes(initialApp) || initialApp.includes(a.slug)
+                  )
+                : undefined);
+            setAppSlug(matched ? matched.slug : list[0].slug);
           }
         }
         if (meRes.ok) {
@@ -114,8 +143,27 @@ function ReportFormInner() {
           }
         }
       })
+      .catch(() => {})
       .finally(() => setAuthLoading(false));
   }, [initialApp]);
+
+  const appOptions = useMemo<SelectOption[]>(
+    () =>
+      apps.map((a) => ({
+        value: a.slug,
+        label: a.name,
+        description: a.badge,
+      })),
+    [apps]
+  );
+
+  const guildOptions = useMemo<SelectOption[]>(
+    () => [
+      { value: "", label: "Not server-specific" },
+      ...guilds.map((g) => ({ value: g.id, label: g.name, description: g.id })),
+    ],
+    [guilds]
+  );
 
   function switchType(next: TicketType) {
     setType(next);
@@ -146,7 +194,22 @@ function ReportFormInner() {
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (submitting) return;
     setError(null);
+
+    // `required`/`minLength` don't catch whitespace-only input.
+    if (title.trim().length < 5) {
+      setError("Summary must be at least 5 characters.");
+      return;
+    }
+    if (description.trim().length < 10) {
+      setError("Please describe the issue in at least 10 characters.");
+      return;
+    }
+    if (!appSlug) {
+      setError("Please choose the SSE website or bot this is about.");
+      return;
+    }
     setSubmitting(true);
     try {
       const res = await fetch("/api/tickets", {
@@ -242,7 +305,11 @@ function ReportFormInner() {
       </div>
 
       {error && (
-        <div className="flex items-start gap-2 rounded-2xl border border-rose-500/40 bg-rose-500/10 p-3.5 text-xs text-rose-400">
+        <div
+          ref={errorRef}
+          role="alert"
+          className="flex items-start gap-2 rounded-2xl border border-rose-500/40 bg-rose-500/10 p-3.5 text-xs text-rose-400"
+        >
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
           <span>{error}</span>
         </div>
@@ -269,6 +336,7 @@ function ReportFormInner() {
                 key={item.id}
                 type="button"
                 onClick={() => switchType(item.id)}
+                aria-pressed={active}
                 className={`flex items-center justify-center gap-1.5 rounded-2xl border px-3 py-2.5 text-xs font-bold transition ${
                   active
                     ? "border-indigo-500 bg-indigo-600 text-white shadow-md"
@@ -285,46 +353,55 @@ function ReportFormInner() {
         {/* App & Severity Row */}
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div>
-            <label className="sp-text-secondary mb-1 block text-xs font-bold">
+            <label
+              htmlFor="report-app"
+              className="sp-text-secondary mb-1 block text-xs font-bold"
+            >
               SSE Website or Bot *
             </label>
-            <select
-              required
+            <Select
+              id="report-app"
+              ariaLabel="SSE website or bot"
               value={appSlug}
-              onChange={(e) => setAppSlug(e.target.value)}
-              className="sp-input w-full rounded-xl px-3.5 py-2.5 text-xs font-semibold"
-            >
-              {apps.map((a) => (
-                <option key={a.slug} value={a.slug}>
-                  {a.name} ({a.badge})
-                </option>
-              ))}
-            </select>
+              onChange={setAppSlug}
+              options={appOptions}
+              placeholder="Loading apps…"
+              disabled={appOptions.length === 0}
+            />
           </div>
 
           <div>
-            <label className="sp-text-secondary mb-1 block text-xs font-bold">
+            <label
+              htmlFor="report-severity"
+              className="sp-text-secondary mb-1 block text-xs font-bold"
+            >
               Severity / Priority
             </label>
-            <select
+            <Select
+              id="report-severity"
+              ariaLabel="Severity or priority"
               value={severity}
-              onChange={(e) => setSeverity(e.target.value as TicketSeverity)}
-              className="sp-input w-full rounded-xl px-3.5 py-2.5 text-xs font-semibold"
-            >
-              <option value="low">Low — Minor visual or question</option>
-              <option value="medium">Medium — Standard bug / support</option>
-              <option value="high">High — Feature unusable</option>
-              <option value="critical">Critical — Outage or security issue</option>
-            </select>
+              onChange={(v) => setSeverity(v as TicketSeverity)}
+              options={SEVERITY_OPTIONS}
+            />
           </div>
         </div>
 
         {/* Summary & Description */}
         <div>
-          <label className="sp-text-secondary mb-1 block text-xs font-bold">
-            Short Summary *
-          </label>
+          <div className="mb-1 flex items-center justify-between">
+            <label
+              htmlFor="report-title"
+              className="sp-text-secondary text-xs font-bold"
+            >
+              Short Summary *
+            </label>
+            <span className="sp-text-muted text-[10px] tabular-nums">
+              {title.length}/140
+            </span>
+          </div>
           <input
+            id="report-title"
             required
             minLength={5}
             maxLength={140}
@@ -340,10 +417,19 @@ function ReportFormInner() {
         </div>
 
         <div>
-          <label className="sp-text-secondary mb-1 block text-xs font-bold">
-            Detailed Description *
-          </label>
+          <div className="mb-1 flex items-center justify-between">
+            <label
+              htmlFor="report-description"
+              className="sp-text-secondary text-xs font-bold"
+            >
+              Detailed Description *
+            </label>
+            <span className="sp-text-muted text-[10px] tabular-nums">
+              {description.length}/5000
+            </span>
+          </div>
           <textarea
+            id="report-description"
             required
             minLength={10}
             maxLength={5000}
@@ -413,26 +499,25 @@ function ReportFormInner() {
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             {guilds.length > 0 ? (
               <div>
-                <label className="sp-text-muted mb-1 block text-[11px] font-semibold">
+                <label
+                  htmlFor="report-guild"
+                  className="sp-text-muted mb-1 block text-[11px] font-semibold"
+                >
                   Pick Your Discord Server
                 </label>
-                <select
+                <Select
+                  id="report-guild"
+                  ariaLabel="Discord server"
+                  size="sm"
                   value={serverId}
-                  onChange={(e) => {
-                    const id = e.target.value;
+                  searchable="auto"
+                  options={guildOptions}
+                  onChange={(id) => {
                     setServerId(id);
                     const g = guilds.find((x) => x.id === id);
                     setServerName(g ? g.name : "");
                   }}
-                  className="sp-input w-full rounded-xl px-3 py-2 text-xs"
-                >
-                  <option value="">Not server-specific</option>
-                  {guilds.map((g) => (
-                    <option key={g.id} value={g.id}>
-                      {g.name} ({g.id})
-                    </option>
-                  ))}
-                </select>
+                />
               </div>
             ) : (
               <div>
@@ -441,7 +526,11 @@ function ReportFormInner() {
                 </label>
                 <input
                   value={serverId}
-                  onChange={(e) => setServerId(e.target.value)}
+                  onChange={(e) =>
+                    setServerId(e.target.value.replace(/\D/g, "").slice(0, 32))
+                  }
+                  inputMode="numeric"
+                  autoComplete="off"
                   placeholder="e.g. 123456789012345678"
                   className="sp-input w-full rounded-xl px-3 py-2 font-mono text-xs"
                 />
@@ -449,20 +538,20 @@ function ReportFormInner() {
             )}
 
             <div>
-              <label className="sp-text-muted mb-1 block text-[11px] font-semibold">
+              <label
+                htmlFor="report-platform"
+                className="sp-text-muted mb-1 block text-[11px] font-semibold"
+              >
                 Platform / Device
               </label>
-              <select
+              <Select
+                id="report-platform"
+                ariaLabel="Platform or device"
+                size="sm"
                 value={platform}
-                onChange={(e) => setPlatform(e.target.value)}
-                className="sp-input w-full rounded-xl px-3 py-2 text-xs"
-              >
-                <option value="Desktop Web">Desktop Web</option>
-                <option value="Android Mobile">Android Mobile Browser</option>
-                <option value="Android APK">SSE Vault Android APK</option>
-                <option value="iOS Mobile">iOS Mobile Browser</option>
-                <option value="Discord Bot">Discord Bot / Slash Command</option>
-              </select>
+                onChange={setPlatform}
+                options={PLATFORM_OPTIONS}
+              />
             </div>
           </div>
 
@@ -472,6 +561,8 @@ function ReportFormInner() {
             </label>
             <input
               value={pageUrl}
+              maxLength={400}
+              inputMode="url"
               onChange={(e) => setPageUrl(e.target.value)}
               placeholder="e.g. https://sse-rolelogic.vercel.app/dashboard/..."
               className="sp-input w-full rounded-xl px-3 py-2 text-xs"
@@ -513,7 +604,10 @@ function ReportFormInner() {
                   key={url}
                   className="sp-inset flex items-center justify-between gap-2 rounded-xl px-3 py-1.5 text-xs"
                 >
-                  <span className="truncate font-mono text-[11px] text-indigo-400">
+                  <span
+                    title={url}
+                    className="min-w-0 truncate font-mono text-[11px] text-indigo-400"
+                  >
                     {url}
                   </span>
                   <button
@@ -521,7 +615,8 @@ function ReportFormInner() {
                     onClick={() =>
                       setAttachments((prev) => prev.filter((u) => u !== url))
                     }
-                    className="text-rose-400 hover:text-rose-300"
+                    aria-label="Remove attachment link"
+                    className="shrink-0 rounded-lg p-1 text-rose-400 hover:bg-rose-500/10 hover:text-rose-300"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
@@ -548,7 +643,7 @@ function ReportFormInner() {
         <div className="flex justify-end pt-2">
           <button
             type="submit"
-            disabled={submitting}
+            disabled={submitting || !appSlug}
             className="inline-flex items-center gap-2 rounded-2xl bg-indigo-600 px-6 py-3 text-xs font-extrabold text-white shadow-lg shadow-indigo-600/25 hover:bg-indigo-500 disabled:opacity-50"
           >
             {submitting ? (

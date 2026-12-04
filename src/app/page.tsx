@@ -49,14 +49,14 @@ export default async function SupportHomePage() {
   return (
     <div className="space-y-10">
       {/* Hero Section */}
-      <section className="relative overflow-hidden rounded-3xl border border-indigo-500/20 bg-gradient-to-br from-slate-900 via-[#0d1428] to-indigo-950/60 p-7 sm:p-10">
+      <section className="sp-hero relative overflow-hidden rounded-3xl p-7 sm:p-10">
         <div className="max-w-3xl space-y-4">
-          <span className="inline-flex items-center gap-2 rounded-full border border-emerald-400/30 bg-emerald-500/10 px-3.5 py-1 text-[11px] font-bold uppercase tracking-wider text-emerald-300">
+          <span className="inline-flex items-center gap-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-1 text-[11px] font-bold uppercase tracking-wider text-emerald-400">
             <Sparkles className="h-3.5 w-3.5" />
             Official SSE World Help Center
           </span>
 
-          <h1 className="text-3xl font-black tracking-tight text-white sm:text-5xl">
+          <h1 className="sp-text-primary text-3xl font-black tracking-tight sm:text-5xl">
             Report a bug or get help for any{" "}
             <span className="bg-gradient-to-r from-indigo-400 via-violet-400 to-emerald-400 bg-clip-text text-transparent">
               SSE app or Discord bot
@@ -64,7 +64,7 @@ export default async function SupportHomePage() {
             .
           </h1>
 
-          <p className="text-sm leading-relaxed text-slate-300 sm:text-base">
+          <p className="sp-text-secondary text-sm leading-relaxed sm:text-base">
             Pick your website or bot below to jump straight to its dedicated
             support hub, check known bugs, or open a tracked ticket synced with
             your <strong>SSE Account</strong>.
@@ -87,7 +87,7 @@ export default async function SupportHomePage() {
             </Link>
             <Link
               href="/tickets"
-              className="inline-flex items-center gap-2 rounded-2xl border border-slate-700 bg-slate-900/80 px-5 py-3 text-xs font-bold text-slate-200 hover:border-indigo-500 hover:text-white"
+              className="sp-inset sp-text-primary inline-flex items-center gap-2 rounded-2xl px-5 py-3 text-xs font-bold hover:border-indigo-500"
             >
               <Inbox className="h-4 w-4 text-indigo-400" />
               My Tickets
@@ -97,7 +97,7 @@ export default async function SupportHomePage() {
                 href={discordInvite}
                 target="_blank"
                 rel="noreferrer"
-                className="inline-flex items-center gap-1.5 rounded-2xl border border-slate-700 bg-slate-900/80 px-4 py-3 text-xs font-bold text-emerald-300 hover:border-emerald-500"
+                className="sp-inset inline-flex items-center gap-1.5 rounded-2xl px-4 py-3 text-xs font-bold text-emerald-400 hover:border-emerald-500"
               >
                 Discord Support Server
                 <ExternalLink className="h-3.5 w-3.5" />
@@ -108,35 +108,35 @@ export default async function SupportHomePage() {
 
         {/* Live Counters */}
         <div className="mt-8 grid grid-cols-2 gap-3 sm:grid-cols-4">
-          <div className="rounded-2xl border border-slate-800/90 bg-slate-950/65 p-4">
-            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+          <div className="sp-inset rounded-2xl p-4">
+            <div className="sp-text-muted text-[10px] font-bold uppercase tracking-wider">
               Supported Apps
             </div>
-            <div className="mt-1 text-2xl font-black text-white">
+            <div className="sp-text-primary mt-1 text-2xl font-black">
               {apps.length}
             </div>
           </div>
-          <div className="rounded-2xl border border-slate-800/90 bg-slate-950/65 p-4">
-            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+          <div className="sp-inset rounded-2xl p-4">
+            <div className="sp-text-muted text-[10px] font-bold uppercase tracking-wider">
               Active Tickets
             </div>
             <div className="mt-1 text-2xl font-black text-indigo-400">
               {openCount}
             </div>
           </div>
-          <div className="rounded-2xl border border-slate-800/90 bg-slate-950/65 p-4">
-            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+          <div className="sp-inset rounded-2xl p-4">
+            <div className="sp-text-muted text-[10px] font-bold uppercase tracking-wider">
               Resolved Issues
             </div>
             <div className="mt-1 text-2xl font-black text-emerald-400">
               {resolvedCount}
             </div>
           </div>
-          <div className="rounded-2xl border border-slate-800/90 bg-slate-950/65 p-4">
-            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+          <div className="sp-inset rounded-2xl p-4">
+            <div className="sp-text-muted text-[10px] font-bold uppercase tracking-wider">
               SSO Protected
             </div>
-            <div className="mt-1 flex items-center gap-1.5 text-lg font-black text-emerald-300">
+            <div className="mt-1 flex items-center gap-1.5 text-lg font-black text-emerald-400">
               <ShieldCheck className="h-5 w-5" />
               SSE Accounts
             </div>
@@ -195,7 +195,7 @@ export default async function SupportHomePage() {
                       </span>
                     )}
                     <div className="min-w-0">
-                      <h3 className="sp-text-primary truncate text-base font-extrabold">
+                      <h3 className="sp-text-primary truncate text-base font-extrabold" title={app.name}>
                         {app.name}
                       </h3>
                       <span
@@ -219,7 +219,7 @@ export default async function SupportHomePage() {
                 </p>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 border-t border-slate-800/70 pt-3">
+              <div className="flex flex-wrap items-center gap-2 border-t border-[var(--sp-border)] pt-3">
                 <Link
                   href={`/p/${encodeURIComponent(app.slug)}`}
                   className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-3 py-2 text-xs font-bold text-white hover:bg-indigo-500"
@@ -270,7 +270,7 @@ export default async function SupportHomePage() {
                     <TypePill type={bug.type} />
                     <StatusPill status={bug.status} />
                   </div>
-                  <div className="sp-text-primary truncate text-sm font-bold">
+                  <div className="sp-text-primary line-clamp-2 break-words text-sm font-bold">
                     {bug.title}
                   </div>
                   <div className="sp-text-muted text-[11px]">
