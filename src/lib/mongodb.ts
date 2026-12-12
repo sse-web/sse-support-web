@@ -9,37 +9,42 @@ declare global {
   // eslint-disable-next-line no-var
   var _sseSupportMongoPromise: Promise<MongoClient> | undefined;
   // eslint-disable-next-line no-var
-  var _sseSupportIndexesReady: Promise<void> | undefined;
+  var _sseSupportIndexesStarted: boolean | undefined;
 }
 
-function getNormalizedMongoUri(): string {
+function getNormalizedMongoUri(): string | null {
   const raw = (process.env.MONGODB_URI || "")
     .trim()
     .replace(/^MONGODB_URI=/i, "")
     .replace(/^["']|["']$/g, "")
     .trim();
 
-  if (!raw) {
-    throw new Error("MONGODB_URI is not configured in environment variables.");
-  }
-  if (!/^mongodb(\+srv)?:\/\//i.test(raw)) {
-    throw new Error(
-      'MONGODB_URI must start with "mongodb://" or "mongodb+srv://".'
-    );
+  if (!raw || !/^mongodb(\+srv)?:\/\//i.test(raw)) {
+    return null;
   }
   return raw;
 }
 
+export function isMongoConfigured(): boolean {
+  return Boolean(getNormalizedMongoUri());
+}
+
 function getOrCreateClient(): MongoClient {
   if (!globalThis._sseSupportMongoClient) {
-    const client = new MongoClient(getNormalizedMongoUri(), {
+    const uri = getNormalizedMongoUri();
+    if (!uri) {
+      throw new Error(
+        'MONGODB_URI is not configured or does not start with "mongodb://" or "mongodb+srv://".'
+      );
+    }
+    const client = new MongoClient(uri, {
       maxPoolSize: 10,
       minPoolSize: 0,
-      maxIdleTimeMS: 60_000,
-      serverSelectionTimeoutMS: 15_000,
+      maxIdleTimeMS: 15_000,
+      serverSelectionTimeoutMS: 12_000,
       connectTimeoutMS: 10_000,
-      socketTimeoutMS: 30_000,
-      appName: "SSE-Support-Web",
+      socketTimeoutMS: 25_000,
+      appName: "SSE-Support-Web-v2",
     });
     attachDatabasePool(client);
     globalThis._sseSupportMongoClient = client;
@@ -63,26 +68,34 @@ export async function getDb(): Promise<Db> {
   return client.db(dbName);
 }
 
+function ensureIndexesBackground(db: Db): void {
+  if (globalThis._sseSupportIndexesStarted) return;
+  globalThis._sseSupportIndexesStarted = true;
+  void Promise.all([
+    db.collection("support_tickets").createIndex({ ticketCode: 1 }, { unique: true }).catch(() => {}),
+    db.collection("support_tickets").createIndex({ "reporter.userId": 1, updatedAt: -1 }).catch(() => {}),
+    db.collection("support_tickets").createIndex({ appSlug: 1, status: 1, updatedAt: -1 }).catch(() => {}),
+    db.collection("support_tickets").createIndex({ isPublic: 1, type: 1, status: 1, updatedAt: -1 }).catch(() => {}),
+    db.collection("support_messages").createIndex({ ticketCode: 1, createdAt: 1 }).catch(() => {}),
+    db.collection("support_kb_articles").createIndex({ slug: 1 }, { unique: true }).catch(() => {}),
+    db.collection("support_kb_articles").createIndex({ appSlug: 1, featured: -1 }).catch(() => {}),
+    db.collection("support_incidents").createIndex({ status: 1, updatedAt: -1 }).catch(() => {}),
+    db.collection("support_macros").createIndex({ slug: 1 }, { unique: true }).catch(() => {}),
+  ]);
+}
+
 export async function getSupportCollections() {
   const db = await getDb();
-  const tickets = db.collection<Document>("support_tickets");
-  const messages = db.collection<Document>("support_messages");
-  const counters = db.collection<Document>("support_counters");
-
-  if (!globalThis._sseSupportIndexesReady) {
-    globalThis._sseSupportIndexesReady = Promise.all([
-      tickets.createIndex({ ticketCode: 1 }, { unique: true }),
-      tickets.createIndex({ "reporter.userId": 1, updatedAt: -1 }),
-      tickets.createIndex({ appSlug: 1, status: 1, updatedAt: -1 }),
-      tickets.createIndex({ isPublic: 1, type: 1, status: 1, updatedAt: -1 }),
-      messages.createIndex({ ticketCode: 1, createdAt: 1 }),
-    ])
-      .then(() => undefined)
-      .catch(() => undefined);
-  }
-  await globalThis._sseSupportIndexesReady;
-
-  return { db, tickets, messages, counters };
+  ensureIndexesBackground(db);
+  return {
+    db,
+    tickets: db.collection<Document>("support_tickets"),
+    messages: db.collection<Document>("support_messages"),
+    counters: db.collection<Document>("support_counters"),
+    kbArticles: db.collection<Document>("support_kb_articles"),
+    incidents: db.collection<Document>("support_incidents"),
+    macros: db.collection<Document>("support_macros"),
+  };
 }
 
 export async function allocateTicketCode(): Promise<string> {

@@ -1,5 +1,5 @@
-// @route-desc: List user or staff support tickets and submit new bug reports or support requests.
-import { NextResponse } from "next/server";
+// @route-desc: List user or staff support tickets (with summary stats) and submit new bug reports or support requests.
+import { after, NextResponse } from "next/server";
 import { z } from "zod";
 import { getAppBaseUrl, getSession } from "@/lib/auth";
 import { resolveSupportApp, slugifyApp } from "@/lib/apps-catalog";
@@ -34,6 +34,7 @@ const createTicketSchema = z.object({
   actualBehavior: z.string().trim().max(1000).optional().default(""),
   severity: z.enum(["low", "medium", "high", "critical"]).default("medium"),
   isPublic: z.boolean().optional(),
+  tags: z.array(z.string().trim().min(1).max(28)).max(6).optional().default([]),
   serverId: z.string().trim().max(32).optional().default(""),
   serverName: z.string().trim().max(100).optional().default(""),
   pageUrl: z.string().trim().max(400).optional().default(""),
@@ -65,6 +66,7 @@ export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
   const scope = searchParams.get("scope") === "staff" ? "staff" : "mine";
   const status = (searchParams.get("status") || "").trim().toLowerCase();
+  const severity = (searchParams.get("severity") || "").trim().toLowerCase();
   const appSlug = (searchParams.get("app") || "").trim().toLowerCase();
   const type = (searchParams.get("type") || "").trim().toLowerCase();
   const q = (searchParams.get("q") || "").trim();
@@ -73,11 +75,18 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: "Staff access required." }, { status: 403, headers: NO_CACHE });
   }
 
-  const filter: Record<string, unknown> = {};
-  if (scope === "mine") {
-    filter["reporter.userId"] = sess.user.sub;
+  const baseFilter: Record<string, unknown> =
+    scope === "mine" ? { "reporter.userId": sess.user.sub } : {};
+  const filter: Record<string, unknown> = { ...baseFilter };
+
+  if (status && status !== "all") {
+    if (status === "active") {
+      filter.status = { $in: ["open", "investigating", "waiting_user"] };
+    } else {
+      filter.status = status;
+    }
   }
-  if (status && status !== "all") filter.status = status;
+  if (severity && severity !== "all") filter.severity = severity;
   if (appSlug && appSlug !== "all") filter.appSlug = appSlug;
   if (type && type !== "all") filter.type = type;
   if (q) {
@@ -86,26 +95,64 @@ export async function GET(req: Request) {
       { ticketCode: { $regex: escaped, $options: "i" } },
       { title: { $regex: escaped, $options: "i" } },
       { description: { $regex: escaped, $options: "i" } },
+      { tags: { $regex: escaped, $options: "i" } },
       { "reporter.name": { $regex: escaped, $options: "i" } },
       { "context.serverId": { $regex: escaped, $options: "i" } },
     ];
   }
 
   const { tickets } = await getSupportCollections();
-  const docs = await tickets
-    .find(filter)
-    .sort({ lastReplyAt: -1, createdAt: -1 })
-    .limit(scope === "staff" ? 120 : 60)
-    .toArray();
+  const [docs, openCount, highPriorityCount, waitingUserCount, resolvedCount, ratedDocs] =
+    await Promise.all([
+      tickets.find(filter).sort({ updatedAt: -1 }).limit(120).toArray(),
+      tickets.countDocuments({
+        ...baseFilter,
+        status: { $in: ["open", "investigating"] },
+      }),
+      tickets.countDocuments({
+        ...baseFilter,
+        status: { $in: ["open", "investigating", "waiting_user"] },
+        severity: { $in: ["high", "critical"] },
+      }),
+      tickets.countDocuments({ ...baseFilter, status: "waiting_user" }),
+      tickets.countDocuments({
+        ...baseFilter,
+        status: { $in: ["resolved", "closed"] },
+      }),
+      scope === "staff"
+        ? tickets
+            .find({ rating: { $gte: 1, $lte: 5 } }, { projection: { rating: 1 } })
+            .limit(300)
+            .toArray()
+        : Promise.resolve([]),
+    ]);
+
+  const avgRating =
+    ratedDocs.length > 0
+      ? Number(
+          (
+            ratedDocs.reduce((sum, d) => sum + Number(d.rating || 0), 0) /
+            ratedDocs.length
+          ).toFixed(1)
+        )
+      : null;
 
   return NextResponse.json(
     {
       tickets: docs.map((d) =>
         serializeTicket(d, {
           viewerUserId: sess.user.sub,
-          includeEmail: sess.user.isStaff || scope === "mine",
+          includeEmail: scope === "staff" || true,
         })
       ),
+      stats: {
+        openCount,
+        highPriorityCount,
+        waitingUserCount,
+        resolvedCount,
+        avgRating,
+        ratedCount: ratedDocs.length,
+      },
     },
     { headers: NO_CACHE }
   );
@@ -115,7 +162,7 @@ export async function POST(req: Request) {
   const sess = await getSession();
   if (!sess) {
     return NextResponse.json(
-      { error: "Please sign in with SSE Accounts to submit a ticket." },
+      { error: "Sign in with SSE Accounts to submit a ticket." },
       { status: 401, headers: NO_CACHE }
     );
   }
@@ -126,27 +173,25 @@ export async function POST(req: Request) {
   const parsed = createTicketSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json(
-      { error: parsed.error.issues[0]?.message || "Invalid submission data." },
+      { error: parsed.error.issues[0]?.message || "Invalid ticket fields." },
       { status: 400, headers: NO_CACHE }
     );
   }
 
   const d = parsed.data;
   const resolvedApp = await resolveSupportApp(d.appSlug);
-  const appSlug = resolvedApp ? resolvedApp.slug : slugifyApp(d.appSlug);
-  const appName = resolvedApp ? resolvedApp.name : d.appSlug;
+  const appSlug = resolvedApp?.slug || slugifyApp(d.appSlug);
+  const appName = resolvedApp?.name || d.appSlug;
 
-  // Security & personal support tickets are always private by default
   const isPublic =
-    d.type === "security" || d.type === "support"
+    d.type === "security"
       ? false
-      : d.isPublic !== undefined
+      : typeof d.isPublic === "boolean"
         ? d.isPublic
         : d.type === "bug" || d.type === "feature";
 
   const ticketCode = await allocateTicketCode();
   const now = new Date();
-  const { tickets } = await getSupportCollections();
 
   const doc = {
     ticketCode,
@@ -161,8 +206,11 @@ export async function POST(req: Request) {
     severity: d.severity,
     status: "open",
     isPublic,
-    upvoterIds: isPublic ? [sess.user.sub] : [],
+    tags: Array.from(new Set(d.tags.map((t) => t.toLowerCase()))),
+    upvoterIds: [sess.user.sub],
     replyCount: 0,
+    rating: null,
+    ratingComment: null,
     context: {
       serverId: d.serverId || null,
       serverName: d.serverName || null,
@@ -185,31 +233,34 @@ export async function POST(req: Request) {
     lastReplyAt: now,
   };
 
+  const { tickets } = await getSupportCollections();
   const inserted = await tickets.insertOne(doc);
-  const dto = serializeTicket(
-    { ...doc, _id: inserted.insertedId },
+  const serialized = serializeTicket(
+    { _id: inserted.insertedId, ...doc },
     { viewerUserId: sess.user.sub, includeEmail: true }
   );
 
-  const ticketUrl = `${getAppBaseUrl()}/tickets/${encodeURIComponent(ticketCode)}`;
+  const appBase = getAppBaseUrl(req);
+  const ticketUrl = `${appBase}/tickets/${encodeURIComponent(ticketCode)}`;
 
-  // Fire-and-forget email confirmation + optional Discord webhook alert
-  await Promise.allSettled([
-    sendSupportEmail({
-      to: sess.user.email,
-      subject: `[${ticketCode}] We received your ${d.type} report for ${appName}`,
-      tag: "support-ticket-created",
-      heading: `Ticket ${ticketCode} Opened`,
-      message: `Hi ${sess.user.name},\n\nWe received your ${d.type} request for ${appName}:\n\n"${d.title}"\n\nOur SSE team will review it and reply directly in your ticket thread.`,
-      actionLabel: `View Ticket ${ticketCode}`,
-      actionUrl: ticketUrl,
-      accentColor: d.type === "bug" ? "#f43f5e" : "#6366f1",
-    }),
-    sendDiscordTicketAlert(dto),
-  ]);
+  after(async () => {
+    await Promise.all([
+      sendDiscordTicketAlert(serialized),
+      sendSupportEmail({
+        to: sess.user.email,
+        subject: `[${ticketCode}] We received your ${appName} ${d.type} report`,
+        tag: "support-ticket-created",
+        heading: `Ticket ${ticketCode} Opened`,
+        message: `Hi ${sess.user.name},\n\nThanks for contacting SSE Support regarding ${appName}.\n\nSummary: ${d.title}\nSeverity: ${d.severity.toUpperCase()}\n\nOur team will reply directly on your ticket thread.`,
+        actionLabel: "View Ticket Thread",
+        actionUrl: ticketUrl,
+        accentColor: "#10b981",
+      }),
+    ]);
+  });
 
   return NextResponse.json(
-    { ok: true, ticket: dto },
+    { ok: true, ticket: serialized },
     { status: 201, headers: NO_CACHE }
   );
 }

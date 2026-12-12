@@ -1,3 +1,4 @@
+// @route-desc: Start SSE Accounts OAuth 2.1 PKCE login flow.
 import crypto from "crypto";
 import { NextResponse } from "next/server";
 import {
@@ -16,6 +17,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function GET(req: Request) {
+  const appBase = getAppBaseUrl(req);
   const { searchParams } = new URL(req.url);
   const nextPath = sanitizeNextPath(searchParams.get("next"), "/tickets");
 
@@ -26,14 +28,14 @@ export async function GET(req: Request) {
         `/sign-in?error=${encodeURIComponent(
           "SSE_CLIENT_ID is not configured in environment variables."
         )}`,
-        getAppBaseUrl()
+        appBase
       )
     );
   }
 
   const state = crypto.randomBytes(24).toString("base64url");
   const { verifier, challenge } = createPkcePair();
-  const redirectUri = `${getAppBaseUrl()}/api/auth/callback/sse`;
+  const redirectUri = `${appBase}/api/auth/callback/sse`;
   const requestedScopes = await getLoginScopesForSupport();
 
   const authUrl = new URL(`${getAccountsBaseUrl()}/api/auth/oauth2/authorize`);
@@ -55,6 +57,10 @@ export async function GET(req: Request) {
   });
 
   const res = NextResponse.redirect(authUrl.toString());
-  res.cookies.set(OAUTH_STATE_COOKIE, payload, getCookieSecurityOptions(600));
+  res.headers.set(
+    "Cache-Control",
+    "private, no-store, no-cache, must-revalidate, max-age=0"
+  );
+  res.cookies.set(OAUTH_STATE_COOKIE, payload, getCookieSecurityOptions(600, req));
   return res;
 }

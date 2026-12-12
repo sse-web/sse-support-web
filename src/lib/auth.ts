@@ -24,9 +24,11 @@ export function sanitizeNextPath(
   fallback = "/"
 ): string {
   if (!raw) return fallback;
-  if (!raw.startsWith("/") || raw.startsWith("//")) return fallback;
-  if (raw.includes("\\") || /[\u0000-\u001f]/.test(raw)) return fallback;
-  return raw;
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("/") || trimmed.startsWith("//")) return fallback;
+  if (trimmed.includes("\\") || /[\u0000-\u001f]/.test(trimmed)) return fallback;
+  if (trimmed.startsWith("/api/auth")) return fallback;
+  return trimmed;
 }
 
 export function getAccountsBaseUrl(): string {
@@ -38,7 +40,22 @@ export function getAccountsBaseUrl(): string {
   );
 }
 
-export function getAppBaseUrl(): string {
+export function getAppBaseUrl(req?: Request): string {
+  if (req) {
+    try {
+      const fHost = (req.headers.get("x-forwarded-host") || "")
+        .split(",")[0]
+        .trim();
+      const fProto = (req.headers.get("x-forwarded-proto") || "https")
+        .split(",")[0]
+        .trim();
+      if (fHost) return `${fProto}://${fHost}`.replace(/\/+$/, "");
+      const u = new URL(req.url);
+      if (u.origin && u.origin !== "null") return u.origin.replace(/\/+$/, "");
+    } catch {
+      /* fallback to env */
+    }
+  }
   return (
     normalizeUrl(process.env.NEXT_PUBLIC_APP_URL) ||
     normalizeUrl(process.env.VERCEL_PROJECT_PRODUCTION_URL) ||
@@ -107,9 +124,9 @@ export function createPkcePair(): { verifier: string; challenge: string } {
   return { verifier, challenge };
 }
 
-export function getCookieSecurityOptions(maxAgeSeconds: number) {
+export function getCookieSecurityOptions(maxAgeSeconds: number, req?: Request) {
   const isHttps =
-    getAppBaseUrl().startsWith("https://") ||
+    getAppBaseUrl(req).startsWith("https://") ||
     process.env.NODE_ENV === "production";
   return {
     httpOnly: true,
@@ -123,6 +140,7 @@ export function getCookieSecurityOptions(maxAgeSeconds: number) {
 export function isSupportStaff(params: {
   discordId?: string | null;
   email?: string | null;
+  username?: string | null;
   sseRole?: string | null;
   sseRoles?: string[];
   ssePermissions?: string[];
@@ -139,8 +157,16 @@ export function isSupportStaff(params: {
       .map((s) => s.trim().toLowerCase())
       .filter(Boolean)
   );
+  const staffUsernames = new Set(
+    (process.env.SUPPORT_STAFF_USERNAMES || "")
+      .split(",")
+      .map((s) => s.trim().toLowerCase().replace(/^@+/, ""))
+      .filter(Boolean)
+  );
   if (params.discordId && staffDiscordIds.has(params.discordId)) return true;
   if (params.email && staffEmails.has(params.email.toLowerCase())) return true;
+  if (params.username && staffUsernames.has(params.username.toLowerCase()))
+    return true;
 
   const roles = new Set(
     [params.sseRole || "", ...(params.sseRoles || [])]
@@ -152,18 +178,18 @@ export function isSupportStaff(params: {
     roles.has("owner") ||
     roles.has("admin") ||
     roles.has("moderator") ||
-    roles.has("support") ||
-    roles.has("staff")
+    roles.has("staff") ||
+    roles.has("support")
   ) {
     return true;
   }
 
-  const perms = new Set(params.ssePermissions || []);
+  const perms = new Set((params.ssePermissions || []).map((p) => p.toLowerCase()));
   return (
     perms.has("*") ||
-    perms.has("support:manage") ||
-    perms.has("users:manage") ||
-    perms.has("accounts:admin")
+    perms.has("accounts:admin") ||
+    perms.has("support:staff") ||
+    perms.has("support:manage")
   );
 }
 
@@ -171,15 +197,24 @@ export async function getSession(): Promise<StoredSupportSession | null> {
   const jar = await cookies();
   const raw = jar.get(SESSION_COOKIE)?.value;
   if (!raw) return null;
-  const session = decryptCookiePayload<StoredSupportSession>(raw);
-  if (!session?.user?.sub || !session.accessToken) return null;
-  if (session.expiresAt && Date.now() >= session.expiresAt) return null;
-  return session;
+  const parsed = decryptCookiePayload<StoredSupportSession>(raw);
+  if (!parsed?.user?.sub) return null;
+  if (parsed.expiresAt && Date.now() >= parsed.expiresAt) return null;
+
+  parsed.user.isStaff = isSupportStaff({
+    discordId: parsed.user.discordId,
+    email: parsed.user.email,
+    username: parsed.user.username,
+    sseRole: parsed.user.sseRole,
+    sseRoles: parsed.user.sseRoles,
+    ssePermissions: parsed.user.ssePermissions,
+  });
+  return parsed;
 }
 
 export async function fetchUserDiscordGuilds(
   accessToken: string
-): Promise<Array<{ id: string; name: string; icon: string | null }>> {
+): Promise<Array<{ id: string; name: string; icon?: string | null }>> {
   if (!accessToken) return [];
   try {
     const res = await fetch(`${getAccountsBaseUrl()}/api/sso/discord/guilds`, {
@@ -189,18 +224,20 @@ export async function fetchUserDiscordGuilds(
         Accept: "application/json",
       },
       cache: "no-store",
-      signal: AbortSignal.timeout(4500),
+      signal: AbortSignal.timeout(5000),
     });
     if (!res.ok) return [];
     const data = (await res.json()) as {
-      guilds?: Array<{ id: string; name: string; icon?: string | null }>;
+      guilds?: Array<{ id?: string; name?: string; icon?: string | null }>;
     };
     return Array.isArray(data.guilds)
-      ? data.guilds.map((g) => ({
-          id: String(g.id),
-          name: String(g.name || g.id),
-          icon: g.icon || null,
-        }))
+      ? data.guilds
+          .filter((g) => g.id && g.name)
+          .map((g) => ({
+            id: String(g.id),
+            name: String(g.name),
+            icon: g.icon || null,
+          }))
       : [];
   } catch {
     return [];

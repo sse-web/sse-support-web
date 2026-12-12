@@ -1,7 +1,7 @@
 // @route-desc: Post a reply or internal staff note on an active support ticket thread.
-import { safeDecodeParam } from "@/lib/params";
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import { z } from "zod";
+import { safeDecodeParam } from "@/lib/params";
 import { getAppBaseUrl, getSession } from "@/lib/auth";
 import { getSupportCollections } from "@/lib/mongodb";
 import { sendSupportEmail } from "@/lib/notifications";
@@ -64,6 +64,7 @@ export async function POST(
   const now = new Date();
   const msgDoc = {
     ticketCode,
+    kind: internalNote ? "note" : "reply",
     body: parsed.data.body,
     attachments: parsed.data.attachments,
     internalNote,
@@ -79,7 +80,6 @@ export async function POST(
 
   const inserted = await messages.insertOne(msgDoc);
 
-  // Update ticket counters & status smartly
   const ticketUpdates: Record<string, unknown> = {
     updatedAt: now,
     lastReplyAt: now,
@@ -102,21 +102,29 @@ export async function POST(
   );
 
   if (isStaff && !internalNote && typeof doc.reporter?.email === "string") {
-    const ticketUrl = `${getAppBaseUrl()}/tickets/${encodeURIComponent(ticketCode)}`;
-    await sendSupportEmail({
-      to: doc.reporter.email,
-      subject: `[${ticketCode}] New reply from SSE Support`,
-      tag: "support-ticket-reply",
-      heading: `New Reply on ${ticketCode}`,
-      message: `${sess.user.name} (SSE Staff) replied to your ${String(doc.appName || "SSE")} ticket "${String(doc.title || "")}":\n\n"${parsed.data.body.slice(0, 600)}"`,
-      actionLabel: "View & Reply",
-      actionUrl: ticketUrl,
-      accentColor: "#6366f1",
+    const ticketUrl = `${getAppBaseUrl(req)}/tickets/${encodeURIComponent(ticketCode)}`;
+    const recipient = doc.reporter.email;
+    const staffName = sess.user.name;
+    const appName = String(doc.appName || "SSE");
+    const title = String(doc.title || "");
+    const replyPreview = parsed.data.body.slice(0, 600);
+
+    after(async () => {
+      await sendSupportEmail({
+        to: recipient,
+        subject: `[${ticketCode}] New reply from SSE Support`,
+        tag: "support-ticket-reply",
+        heading: `New Reply on ${ticketCode}`,
+        message: `${staffName} (SSE Staff) replied to your ${appName} ticket "${title}":\n\n"${replyPreview}"`,
+        actionLabel: "View & Reply",
+        actionUrl: ticketUrl,
+        accentColor: "#10b981",
+      });
     });
   }
 
   return NextResponse.json(
-    { ok: true, message: serializeMessage({ ...msgDoc, _id: inserted.insertedId }) },
+    { ok: true, message: serializeMessage({ _id: inserted.insertedId, ...msgDoc }) },
     { status: 201 }
   );
 }

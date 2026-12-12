@@ -1,4 +1,4 @@
-// @route-desc: Auto-discovered list of all SSE Support API URLs and HTTP methods.
+// @route-desc: Auto-discovered list of all SSE Support v2.0 API URLs and HTTP methods.
 import { NextResponse } from "next/server";
 import { getAppBaseUrl } from "@/lib/auth";
 import {
@@ -30,9 +30,9 @@ export async function GET(req: Request) {
     {
       ok: true,
       service: "SSE Support",
-      version: "1.0.0",
+      version: "2.0.0",
       discoveryMode: mode,
-      baseUrl: getAppBaseUrl(),
+      baseUrl: getAppBaseUrl(req),
       totalRoutes: routes.length,
       totalEndpoints: endpoints.length,
       endpoints,

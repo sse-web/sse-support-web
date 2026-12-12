@@ -1,4 +1,4 @@
-// @route-desc: List public bug reports and feature requests across SSE apps.
+// @route-desc: List public bug reports and feature requests across SSE apps with sorting.
 import { NextResponse } from "next/server";
 import { getSession } from "@/lib/auth";
 import { getSupportCollections } from "@/lib/mongodb";
@@ -13,6 +13,7 @@ export async function GET(req: Request) {
   const appSlug = (searchParams.get("app") || "").trim().toLowerCase();
   const status = (searchParams.get("status") || "").trim().toLowerCase();
   const type = (searchParams.get("type") || "").trim().toLowerCase();
+  const sort = (searchParams.get("sort") || "recent").trim().toLowerCase();
   const q = (searchParams.get("q") || "").trim();
 
   const filter: Record<string, unknown> = { isPublic: true };
@@ -29,6 +30,7 @@ export async function GET(req: Request) {
       { title: { $regex: escaped, $options: "i" } },
       { description: { $regex: escaped, $options: "i" } },
       { ticketCode: { $regex: escaped, $options: "i" } },
+      { tags: { $regex: escaped, $options: "i" } },
     ];
   }
 
@@ -37,18 +39,31 @@ export async function GET(req: Request) {
     const docs = await tickets
       .find(filter)
       .sort({ updatedAt: -1 })
-      .limit(80)
+      .limit(100)
       .toArray();
 
+    const list = docs.map((d) =>
+      serializeTicket(d, {
+        viewerUserId: sess?.user.sub || null,
+        includeEmail: false,
+      })
+    );
+
+    if (sort === "votes") {
+      list.sort(
+        (a, b) =>
+          b.upvoteCount - a.upvoteCount ||
+          b.updatedAt.localeCompare(a.updatedAt)
+      );
+    } else if (sort === "discussed") {
+      list.sort(
+        (a, b) =>
+          b.replyCount - a.replyCount || b.updatedAt.localeCompare(a.updatedAt)
+      );
+    }
+
     return NextResponse.json(
-      {
-        bugs: docs.map((d) =>
-          serializeTicket(d, {
-            viewerUserId: sess?.user.sub || null,
-            includeEmail: false,
-          })
-        ),
-      },
+      { bugs: list },
       { headers: { "Cache-Control": "no-store" } }
     );
   } catch {

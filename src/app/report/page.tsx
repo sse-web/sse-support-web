@@ -6,6 +6,8 @@ import { useRouter, useSearchParams } from "next/navigation";
 import {
   AlertTriangle,
   ArrowLeft,
+  ArrowUpRight,
+  BookOpen,
   Bug,
   Headphones,
   Lightbulb,
@@ -15,12 +17,17 @@ import {
   Send,
   Server,
   ShieldAlert,
+  Sparkles,
+  Tag,
   Trash2,
+  X,
 } from "lucide-react";
+import { useSupportAuth } from "@/components/AuthProvider";
 import { Select, type SelectOption } from "@/components/Select";
+import { useDebouncedValue } from "@/lib/hooks";
 import type {
-  SupportAppInfo,
-  SupportUser,
+  KbArticleDTO,
+  SupportTicketDTO,
   TicketSeverity,
   TicketType,
 } from "@/lib/types";
@@ -31,16 +38,16 @@ interface GuildOption {
 }
 
 const SEVERITY_OPTIONS: SelectOption[] = [
-  { value: "low", label: "Low", description: "Minor visual issue or question" },
-  { value: "medium", label: "Medium", description: "Standard bug / support request" },
-  { value: "high", label: "High", description: "A feature is unusable" },
-  { value: "critical", label: "Critical", description: "Outage or security issue" },
+  { value: "low", label: "Low", description: "Minor visual tweak or question" },
+  { value: "medium", label: "Medium", description: "Standard bug or support request" },
+  { value: "high", label: "High", description: "Key workflow is broken" },
+  { value: "critical", label: "Critical", description: "Outage or security impact" },
 ];
 
 const PLATFORM_OPTIONS: SelectOption[] = [
   { value: "Desktop Web", label: "Desktop Web" },
   { value: "Android Mobile", label: "Android Mobile Browser" },
-  { value: "Android APK", label: "SSE Vault Android APK" },
+  { value: "Android APK", label: "Android App / APK" },
   { value: "iOS Mobile", label: "iOS Mobile Browser" },
   { value: "Discord Bot", label: "Discord Bot / Slash Command" },
 ];
@@ -48,46 +55,50 @@ const PLATFORM_OPTIONS: SelectOption[] = [
 function ReportFormInner() {
   const router = useRouter();
   const sp = useSearchParams();
+  const { user, loading: authLoading, apps } = useSupportAuth();
 
-  const initialApp = (sp.get("app") || "vault").trim().toLowerCase();
+  const initialApp = (sp.get("app") || "accounts").trim().toLowerCase();
   const rawType = (sp.get("type") || "bug").trim().toLowerCase();
   const initialType: TicketType =
     rawType === "support" || rawType === "feature" || rawType === "security"
       ? rawType
       : "bug";
-  const initialServerId = (sp.get("server") || "").trim();
-  const initialServerName = (sp.get("serverName") || "").trim();
-  const initialPage = (sp.get("page") || "").trim();
-
-  const [authLoading, setAuthLoading] = useState(true);
-  const [user, setUser] = useState<SupportUser | null>(null);
-  const [apps, setApps] = useState<SupportAppInfo[]>([]);
-  const [guilds, setGuilds] = useState<GuildOption[]>([]);
 
   const [type, setType] = useState<TicketType>(initialType);
   const [appSlug, setAppSlug] = useState(initialApp);
-  const [title, setTitle] = useState("");
+  const [title, setTitle] = useState((sp.get("title") || "").trim());
   const [description, setDescription] = useState("");
   const [stepsToReproduce, setStepsToReproduce] = useState("");
   const [expectedBehavior, setExpectedBehavior] = useState("");
   const [actualBehavior, setActualBehavior] = useState("");
-  const [severity, setSeverity] = useState<TicketSeverity>("medium");
+  const [severity, setSeverity] = useState<TicketSeverity>(
+    initialType === "security" ? "high" : "medium"
+  );
   const [isPublic, setIsPublic] = useState(
     initialType === "bug" || initialType === "feature"
   );
-  const [serverId, setServerId] = useState(initialServerId);
-  const [serverName, setServerName] = useState(initialServerName);
-  const [pageUrl, setPageUrl] = useState(initialPage);
+  const [tagDraft, setTagDraft] = useState("");
+  const [tags, setTags] = useState<string[]>([]);
+  const [guilds, setGuilds] = useState<GuildOption[]>([]);
+  const [serverId, setServerId] = useState((sp.get("server") || "").trim());
+  const [serverName, setServerName] = useState(
+    (sp.get("serverName") || "").trim()
+  );
+  const [pageUrl, setPageUrl] = useState((sp.get("page") || "").trim());
   const [platform, setPlatform] = useState("Desktop Web");
   const [browserInfo, setBrowserInfo] = useState("");
+  const [includeDiagnostics, setIncludeDiagnostics] = useState(true);
   const [attachmentInput, setAttachmentInput] = useState("");
   const [attachments, setAttachments] = useState<string[]>([]);
+
+  const debouncedTitle = useDebouncedValue(title, 350);
+  const [suggestedGuides, setSuggestedGuides] = useState<KbArticleDTO[]>([]);
+  const [suggestedBugs, setSuggestedBugs] = useState<SupportTicketDTO[]>([]);
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const errorRef = useRef<HTMLDivElement>(null);
 
-  // Bring validation / server errors into view (the form is long on mobile).
   useEffect(() => {
     if (error) {
       errorRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -97,55 +108,59 @@ function ReportFormInner() {
   useEffect(() => {
     if (typeof navigator !== "undefined") {
       const ua = navigator.userAgent || "";
-      setBrowserInfo(ua.slice(0, 220));
+      const vp =
+        typeof window !== "undefined"
+          ? ` · ${window.innerWidth}x${window.innerHeight}`
+          : "";
+      setBrowserInfo(`${ua.slice(0, 190)}${vp}`);
       if (/Android/i.test(ua)) setPlatform("Android Mobile");
       else if (/iPhone|iPad/i.test(ua)) setPlatform("iOS Mobile");
       else setPlatform("Desktop Web");
     }
+  }, []);
 
-    Promise.all([
-      fetch("/api/me", { cache: "no-store", credentials: "include" }),
-      fetch("/api/apps", { cache: "no-store" }),
-    ])
-      .then(async ([meRes, appsRes]) => {
-        if (appsRes.ok) {
-          const ad = await appsRes.json();
-          if (Array.isArray(ad?.apps) && ad.apps.length > 0) {
-            const list = ad.apps as SupportAppInfo[];
-            setApps(list);
-            // Exact match first, then a loose match. If nothing matches we MUST
-            // fall back to a real app, otherwise the <select> displays one app
-            // while state still holds an unknown slug and the wrong app is submitted.
-            const matched =
-              list.find((a) => a.slug === initialApp) ||
-              (initialApp
-                ? list.find(
-                    (a) =>
-                      a.slug.includes(initialApp) || initialApp.includes(a.slug)
-                  )
-                : undefined);
-            setAppSlug(matched ? matched.slug : list[0].slug);
-          }
-        }
-        if (meRes.ok) {
-          const md = await meRes.json();
-          if (md.authenticated && md.user) {
-            setUser(md.user);
-            fetch("/api/discord-guilds", {
-              cache: "no-store",
-              credentials: "include",
-            })
-              .then((r) => (r.ok ? r.json() : null))
-              .then((gd) => {
-                if (Array.isArray(gd?.guilds)) setGuilds(gd.guilds);
-              })
-              .catch(() => {});
-          }
+  useEffect(() => {
+    if (apps.length === 0) return;
+    const exact = apps.find((a) => a.slug === appSlug);
+    if (exact) return;
+    const loose = apps.find(
+      (a) => a.slug.includes(initialApp) || initialApp.includes(a.slug)
+    );
+    setAppSlug(loose ? loose.slug : apps[0].slug);
+  }, [apps, appSlug, initialApp]);
+
+  useEffect(() => {
+    if (!user) return;
+    fetch("/api/discord-guilds", { cache: "no-store", credentials: "include" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (Array.isArray(d?.guilds)) setGuilds(d.guilds as GuildOption[]);
+      })
+      .catch(() => {});
+  }, [user]);
+
+  useEffect(() => {
+    const q = debouncedTitle.trim();
+    if (q.length < 4) {
+      setSuggestedGuides([]);
+      setSuggestedBugs([]);
+      return;
+    }
+    const ctrl = new AbortController();
+    fetch(
+      `/api/search?q=${encodeURIComponent(q)}&app=${encodeURIComponent(appSlug)}`,
+      { cache: "no-store", signal: ctrl.signal }
+    )
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d) {
+          setSuggestedGuides(((d.articles || []) as KbArticleDTO[]).slice(0, 3));
+          setSuggestedBugs(((d.bugs || []) as SupportTicketDTO[]).slice(0, 3));
         }
       })
-      .catch(() => {})
-      .finally(() => setAuthLoading(false));
-  }, [initialApp]);
+      .catch(() => {});
+    return () => ctrl.abort();
+  }, [debouncedTitle, appSlug]);
 
   const appOptions = useMemo<SelectOption[]>(
     () =>
@@ -159,57 +174,56 @@ function ReportFormInner() {
 
   const guildOptions = useMemo<SelectOption[]>(
     () => [
-      { value: "", label: "Not server-specific" },
+      { value: "", label: "No Discord Server attached" },
       ...guilds.map((g) => ({ value: g.id, label: g.name, description: g.id })),
     ],
     [guilds]
   );
 
-  function switchType(next: TicketType) {
+  function handleTypePick(next: TicketType) {
     setType(next);
-    if (next === "security" || next === "support") {
+    if (next === "security") {
       setIsPublic(false);
-    } else {
+      setSeverity("high");
+    } else if (next === "bug" || next === "feature") {
       setIsPublic(true);
+    } else {
+      setIsPublic(false);
     }
   }
 
+  function addTag() {
+    const clean = tagDraft
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, "-")
+      .slice(0, 24);
+    if (!clean || tags.includes(clean) || tags.length >= 5) return;
+    setTags((prev) => [...prev, clean]);
+    setTagDraft("");
+  }
+
   function addAttachment() {
-    const clean = attachmentInput.trim();
-    if (!clean) return;
-    if (!/^https?:\/\/.+/i.test(clean)) {
-      setError("Screenshot / attachment link must start with http:// or https://");
+    const cleaned = attachmentInput.trim();
+    if (!cleaned) return;
+    if (!/^https?:\/\/.+/i.test(cleaned)) {
+      setError("Attachment link must start with https:// or http://");
       return;
     }
     if (attachments.length >= 5) {
-      setError("You can attach up to 5 links per ticket.");
+      setError("Maximum 5 attachment URLs allowed.");
       return;
     }
-    setError(null);
-    if (!attachments.includes(clean)) {
-      setAttachments((prev) => [...prev, clean]);
+    if (!attachments.includes(cleaned)) {
+      setAttachments((prev) => [...prev, cleaned]);
     }
     setAttachmentInput("");
+    setError(null);
   }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (submitting) return;
     setError(null);
-
-    // `required`/`minLength` don't catch whitespace-only input.
-    if (title.trim().length < 5) {
-      setError("Summary must be at least 5 characters.");
-      return;
-    }
-    if (description.trim().length < 10) {
-      setError("Please describe the issue in at least 10 characters.");
-      return;
-    }
-    if (!appSlug) {
-      setError("Please choose the SSE website or bot this is about.");
-      return;
-    }
     setSubmitting(true);
     try {
       const res = await fetch("/api/tickets", {
@@ -221,22 +235,26 @@ function ReportFormInner() {
           appSlug,
           title: title.trim(),
           description: description.trim(),
-          stepsToReproduce: stepsToReproduce.trim(),
-          expectedBehavior: expectedBehavior.trim(),
-          actualBehavior: actualBehavior.trim(),
+          stepsToReproduce:
+            type === "bug" ? stepsToReproduce.trim() : "",
+          expectedBehavior:
+            type === "bug" ? expectedBehavior.trim() : "",
+          actualBehavior:
+            type === "bug" ? actualBehavior.trim() : "",
           severity,
-          isPublic: type === "security" || type === "support" ? false : isPublic,
+          isPublic: type === "security" ? false : isPublic,
+          tags,
           serverId: serverId.trim(),
           serverName: serverName.trim(),
           pageUrl: pageUrl.trim(),
-          platform: platform.trim(),
-          browserInfo: browserInfo.trim(),
+          platform: includeDiagnostics ? platform : "",
+          browserInfo: includeDiagnostics ? browserInfo : "",
           attachments,
         }),
       });
       const j = await res.json();
       if (!res.ok) {
-        setError(j.error || "Could not submit your ticket.");
+        setError(j.error || "Could not submit ticket.");
         return;
       }
       router.push(`/tickets/${encodeURIComponent(j.ticket.ticketCode)}`);
@@ -247,32 +265,33 @@ function ReportFormInner() {
     }
   }
 
-  const currentNextUrl = `/report${sp.toString() ? `?${sp.toString()}` : ""}`;
-
   if (authLoading) {
     return (
-      <div className="mx-auto max-w-3xl space-y-4 py-8">
-        <div className="sp-card h-12 animate-pulse rounded-2xl" />
+      <div className="mx-auto max-w-3xl space-y-4">
+        <div className="sp-card h-12 w-48 animate-pulse rounded-2xl" />
         <div className="sp-card h-96 animate-pulse rounded-3xl" />
       </div>
     );
   }
 
   if (!user) {
+    const nextUrl = `/report?app=${encodeURIComponent(initialApp)}&type=${encodeURIComponent(initialType)}`;
     return (
-      <div className="sp-card mx-auto mt-10 max-w-md space-y-4 rounded-3xl p-8 text-center">
-        <Headphones className="mx-auto h-10 w-10 text-indigo-400" />
+      <div className="sp-hero mx-auto mt-10 max-w-md space-y-4 rounded-3xl p-8 text-center">
+        <span className="mx-auto inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-500/15 text-emerald-400">
+          <LogIn className="h-6 w-6" />
+        </span>
         <h1 className="sp-text-primary text-xl font-black">
-          Sign in to Submit Your Request
+          Sign in to Submit a Ticket
         </h1>
-        <p className="sp-text-muted text-xs leading-relaxed">
+        <p className="sp-text-secondary text-xs leading-relaxed">
           Sign in with your <strong>SSE Account</strong> so we can link your
-          profile, send email replies, and return you right back to this
-          pre-filled form.
+          ticket thread, email status updates, and attach your Discord server
+          context automatically.
         </p>
         <a
-          href={`/api/auth/login?next=${encodeURIComponent(currentNextUrl)}`}
-          className="inline-flex items-center gap-2 rounded-2xl bg-indigo-600 px-5 py-3 text-xs font-extrabold text-white shadow-lg shadow-indigo-600/25 hover:bg-indigo-500"
+          href={`/api/auth/login?next=${encodeURIComponent(nextUrl)}`}
+          className="inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-5 py-3 text-xs font-extrabold text-white shadow-lg shadow-emerald-600/20 hover:bg-emerald-500"
         >
           <LogIn className="h-4 w-4" />
           Continue with SSE Accounts
@@ -282,376 +301,463 @@ function ReportFormInner() {
   }
 
   return (
-    <div className="mx-auto max-w-3xl space-y-6">
+    <div className="mx-auto max-w-4xl space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <Link
-            href={appSlug ? `/p/${encodeURIComponent(appSlug)}` : "/"}
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-400 hover:underline"
+            href="/"
+            className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-400 hover:underline"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
-            Back to Support Hub
+            Back to Help Center
           </Link>
-          <h1 className="sp-text-primary mt-1 text-2xl font-black">
-            {type === "bug"
-              ? "Report a Bug"
-              : type === "feature"
-                ? "Request a Feature"
-                : type === "security"
-                  ? "Report Security / Recovery Issue"
-                  : "Open a Support Ticket"}
+          <h1 className="sp-text-primary mt-1 text-2xl font-black tracking-tight sm:text-3xl">
+            Submit a Ticket or Bug Report
           </h1>
+        </div>
+        <div className="sp-inset sp-text-secondary rounded-xl px-3 py-1.5 text-[11px] font-semibold">
+          Reporting as <strong className="sp-text-primary">{user.name}</strong>
         </div>
       </div>
 
       {error && (
         <div
           ref={errorRef}
-          role="alert"
-          className="flex items-start gap-2 rounded-2xl border border-rose-500/40 bg-rose-500/10 p-3.5 text-xs text-rose-400"
+          className="flex items-start gap-2 rounded-2xl border border-rose-500/40 bg-rose-500/10 p-4 text-xs font-semibold text-rose-400"
         >
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
           <span>{error}</span>
         </div>
       )}
 
-      <form
-        onSubmit={handleSubmit}
-        className="sp-card space-y-5 rounded-3xl p-5 sm:p-7"
-      >
-        {/* Ticket Type Picker */}
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-          {(
-            [
-              { id: "bug", label: "Bug Report", icon: Bug, color: "rose" },
-              { id: "support", label: "Support", icon: Headphones, color: "indigo" },
-              { id: "feature", label: "Feature", icon: Lightbulb, color: "violet" },
-              { id: "security", label: "Security", icon: ShieldAlert, color: "amber" },
-            ] as const
-          ).map((item) => {
-            const Icon = item.icon;
-            const active = type === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => switchType(item.id)}
-                aria-pressed={active}
-                className={`flex items-center justify-center gap-1.5 rounded-2xl border px-3 py-2.5 text-xs font-bold transition ${
-                  active
-                    ? "border-indigo-500 bg-indigo-600 text-white shadow-md"
-                    : "sp-inset sp-text-secondary hover:border-indigo-500/50"
-                }`}
-              >
-                <Icon className="h-3.5 w-3.5" />
-                {item.label}
-              </button>
-            );
-          })}
-        </div>
-
-        {/* App & Severity Row */}
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <div>
-            <label
-              htmlFor="report-app"
-              className="sp-text-secondary mb-1 block text-xs font-bold"
-            >
-              SSE Website or Bot *
-            </label>
-            <Select
-              id="report-app"
-              ariaLabel="SSE website or bot"
-              value={appSlug}
-              onChange={setAppSlug}
-              options={appOptions}
-              placeholder="Loading apps…"
-              disabled={appOptions.length === 0}
-            />
+      <form onSubmit={handleSubmit} className="space-y-5">
+        <section className="sp-card space-y-4 rounded-3xl p-5 sm:p-6">
+          <div className="sp-text-primary text-xs font-extrabold uppercase tracking-wider">
+            1. Category &amp; Affected App
           </div>
 
-          <div>
-            <label
-              htmlFor="report-severity"
-              className="sp-text-secondary mb-1 block text-xs font-bold"
-            >
-              Severity / Priority
-            </label>
-            <Select
-              id="report-severity"
-              ariaLabel="Severity or priority"
-              value={severity}
-              onChange={(v) => setSeverity(v as TicketSeverity)}
-              options={SEVERITY_OPTIONS}
-            />
-          </div>
-        </div>
-
-        {/* Summary & Description */}
-        <div>
-          <div className="mb-1 flex items-center justify-between">
-            <label
-              htmlFor="report-title"
-              className="sp-text-secondary text-xs font-bold"
-            >
-              Short Summary *
-            </label>
-            <span className="sp-text-muted text-[10px] tabular-nums">
-              {title.length}/140
-            </span>
-          </div>
-          <input
-            id="report-title"
-            required
-            minLength={5}
-            maxLength={140}
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            placeholder={
-              type === "bug"
-                ? "e.g. Reaction Role dropdown fails to save when 2 groups exist"
-                : "e.g. Need help setting up RoleLogic hierarchy permissions"
-            }
-            className="sp-input w-full rounded-xl px-3.5 py-2.5 text-xs"
-          />
-        </div>
-
-        <div>
-          <div className="mb-1 flex items-center justify-between">
-            <label
-              htmlFor="report-description"
-              className="sp-text-secondary text-xs font-bold"
-            >
-              Detailed Description *
-            </label>
-            <span className="sp-text-muted text-[10px] tabular-nums">
-              {description.length}/5000
-            </span>
-          </div>
-          <textarea
-            id="report-description"
-            required
-            minLength={10}
-            maxLength={5000}
-            rows={4}
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            placeholder="Describe what happened, any error message shown, and what you already tried..."
-            className="sp-input w-full rounded-xl px-3.5 py-2.5 text-xs leading-relaxed"
-          />
-        </div>
-
-        {/* Extra Structured Bug Fields */}
-        {type === "bug" && (
-          <div className="sp-inset space-y-3 rounded-2xl p-4">
-            <div className="sp-text-primary text-xs font-extrabold">
-              Bug Reproduction Details (helps us fix it faster)
-            </div>
-            <div>
-              <label className="sp-text-muted mb-1 block text-[11px] font-semibold">
-                Steps to Reproduce
-              </label>
-              <textarea
-                rows={3}
-                maxLength={3000}
-                value={stepsToReproduce}
-                onChange={(e) => setStepsToReproduce(e.target.value)}
-                placeholder={"1. Go to ...\n2. Click on ...\n3. See error ..."}
-                className="sp-input w-full rounded-xl px-3 py-2 text-xs"
-              />
-            </div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div>
-                <label className="sp-text-muted mb-1 block text-[11px] font-semibold">
-                  Expected Behavior
-                </label>
-                <input
-                  maxLength={1000}
-                  value={expectedBehavior}
-                  onChange={(e) => setExpectedBehavior(e.target.value)}
-                  placeholder="What should have happened?"
-                  className="sp-input w-full rounded-xl px-3 py-2 text-xs"
-                />
-              </div>
-              <div>
-                <label className="sp-text-muted mb-1 block text-[11px] font-semibold">
-                  Actual Behavior
-                </label>
-                <input
-                  maxLength={1000}
-                  value={actualBehavior}
-                  onChange={(e) => setActualBehavior(e.target.value)}
-                  placeholder="What actually happened?"
-                  className="sp-input w-full rounded-xl px-3 py-2 text-xs"
-                />
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Context: Discord Server Picker + Page URL + Platform */}
-        <div className="sp-inset space-y-3 rounded-2xl p-4">
-          <div className="sp-text-primary flex items-center gap-1.5 text-xs font-extrabold">
-            <Server className="h-3.5 w-3.5 text-indigo-400" />
-            Discord Server &amp; Environment Context (optional)
-          </div>
-
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            {guilds.length > 0 ? (
-              <div>
-                <label
-                  htmlFor="report-guild"
-                  className="sp-text-muted mb-1 block text-[11px] font-semibold"
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+            {(
+              [
+                {
+                  id: "bug",
+                  label: "Bug Report",
+                  icon: Bug,
+                  active: "border-rose-500 bg-rose-500/15 text-rose-400",
+                },
+                {
+                  id: "support",
+                  label: "Support Help",
+                  icon: Headphones,
+                  active:
+                    "border-emerald-500 bg-emerald-500/15 text-emerald-400",
+                },
+                {
+                  id: "feature",
+                  label: "Feature Idea",
+                  icon: Lightbulb,
+                  active: "border-amber-500 bg-amber-500/15 text-amber-400",
+                },
+                {
+                  id: "security",
+                  label: "Security",
+                  icon: ShieldAlert,
+                  active:
+                    "border-fuchsia-500 bg-fuchsia-500/15 text-fuchsia-400",
+                },
+              ] as const
+            ).map((opt) => {
+              const Icon = opt.icon;
+              const selected = type === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => handleTypePick(opt.id)}
+                  className={`flex cursor-pointer items-center justify-center gap-2 rounded-2xl border px-3 py-3 text-xs font-extrabold transition ${
+                    selected
+                      ? opt.active
+                      : "sp-inset sp-text-secondary hover:border-emerald-500/40"
+                  }`}
                 >
-                  Pick Your Discord Server
-                </label>
-                <Select
-                  id="report-guild"
-                  ariaLabel="Discord server"
-                  size="sm"
-                  value={serverId}
-                  searchable="auto"
-                  options={guildOptions}
-                  onChange={(id) => {
-                    setServerId(id);
-                    const g = guilds.find((x) => x.id === id);
-                    setServerName(g ? g.name : "");
-                  }}
-                />
-              </div>
-            ) : (
-              <div>
-                <label className="sp-text-muted mb-1 block text-[11px] font-semibold">
-                  Discord Server ID (if bot-related)
-                </label>
-                <input
-                  value={serverId}
-                  onChange={(e) =>
-                    setServerId(e.target.value.replace(/\D/g, "").slice(0, 32))
-                  }
-                  inputMode="numeric"
-                  autoComplete="off"
-                  placeholder="e.g. 123456789012345678"
-                  className="sp-input w-full rounded-xl px-3 py-2 font-mono text-xs"
-                />
-              </div>
-            )}
+                  <Icon className="h-4 w-4 shrink-0" />
+                  <span>{opt.label}</span>
+                </button>
+              );
+            })}
+          </div>
 
+          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
             <div>
-              <label
-                htmlFor="report-platform"
-                className="sp-text-muted mb-1 block text-[11px] font-semibold"
-              >
-                Platform / Device
+              <label className="sp-text-secondary mb-1.5 block text-xs font-bold">
+                SSE Website / Bot *
               </label>
               <Select
-                id="report-platform"
-                ariaLabel="Platform or device"
-                size="sm"
+                value={appSlug}
+                onChange={setAppSlug}
+                options={appOptions}
+                placeholder="Select an SSE app..."
+              />
+            </div>
+
+            <div>
+              <label className="sp-text-secondary mb-1.5 block text-xs font-bold">
+                Severity / Urgency
+              </label>
+              <Select
+                value={severity}
+                onChange={(v) => setSeverity(v as TicketSeverity)}
+                options={SEVERITY_OPTIONS}
+              />
+            </div>
+          </div>
+        </section>
+
+        <section className="sp-card space-y-4 rounded-3xl p-5 sm:p-6">
+          <div className="sp-text-primary text-xs font-extrabold uppercase tracking-wider">
+            2. Describe the Issue
+          </div>
+
+          <div>
+            <div className="mb-1.5 flex items-center justify-between">
+              <label className="sp-text-secondary text-xs font-bold">
+                Short Summary *
+              </label>
+              <span className="sp-text-muted font-mono text-[10px]">
+                {title.length}/140
+              </span>
+            </div>
+            <input
+              required
+              minLength={5}
+              maxLength={140}
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder={
+                type === "bug"
+                  ? "e.g. OAuth callback flashes invalid code on mobile browser"
+                  : type === "feature"
+                    ? "e.g. Add keyboard shortcuts for switching columns"
+                    : "e.g. Help recovering 2FA access on my account"
+              }
+              className="sp-input w-full rounded-xl px-3.5 py-2.5 text-sm font-semibold"
+            />
+          </div>
+
+          {(suggestedGuides.length > 0 || suggestedBugs.length > 0) && (
+            <div className="sp-inset space-y-2.5 rounded-2xl border-emerald-500/30 p-3.5">
+              <div className="flex items-center gap-1.5 text-[11px] font-extrabold text-emerald-400">
+                <Sparkles className="h-3.5 w-3.5" />
+                Possible Existing Solutions &amp; Related Bugs
+              </div>
+              <div className="space-y-1.5">
+                {suggestedGuides.map((g) => (
+                  <Link
+                    key={g.slug}
+                    href={`/kb/${encodeURIComponent(g.slug)}`}
+                    target="_blank"
+                    className="sp-row flex items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-xs"
+                  >
+                    <span className="sp-text-primary inline-flex min-w-0 items-center gap-2 font-bold">
+                      <BookOpen className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+                      <span className="truncate">{g.title}</span>
+                    </span>
+                    <ArrowUpRight className="sp-text-muted h-3.5 w-3.5 shrink-0" />
+                  </Link>
+                ))}
+                {suggestedBugs.map((b) => (
+                  <Link
+                    key={b.ticketCode}
+                    href={`/tickets/${encodeURIComponent(b.ticketCode)}`}
+                    target="_blank"
+                    className="sp-row flex items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-xs"
+                  >
+                    <span className="sp-text-primary inline-flex min-w-0 items-center gap-2 font-bold">
+                      <Bug className="h-3.5 w-3.5 shrink-0 text-rose-400" />
+                      <span className="truncate">
+                        [{b.ticketCode}] {b.title} ({b.upvoteCount} upvotes)
+                      </span>
+                    </span>
+                    <ArrowUpRight className="sp-text-muted h-3.5 w-3.5 shrink-0" />
+                  </Link>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div>
+            <label className="sp-text-secondary mb-1.5 block text-xs font-bold">
+              Detailed Explanation *
+            </label>
+            <textarea
+              required
+              minLength={10}
+              maxLength={5000}
+              rows={4}
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder="Explain what happened, error messages seen, and any helpful context..."
+              className="sp-input w-full resize-y rounded-xl px-3.5 py-2.5 text-xs leading-relaxed"
+            />
+          </div>
+
+          {type === "bug" && (
+            <div className="space-y-3.5 pt-1">
+              <div>
+                <label className="sp-text-secondary mb-1.5 block text-xs font-bold">
+                  Steps to Reproduce (optional)
+                </label>
+                <textarea
+                  rows={3}
+                  maxLength={3000}
+                  value={stepsToReproduce}
+                  onChange={(e) => setStepsToReproduce(e.target.value)}
+                  placeholder={"1. Go to ...\n2. Tap on ...\n3. Notice error ..."}
+                  className="sp-input w-full resize-y rounded-xl px-3.5 py-2 font-mono text-xs"
+                />
+              </div>
+              <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+                <div>
+                  <label className="sp-text-secondary mb-1.5 block text-xs font-bold">
+                    Expected Behaviour
+                  </label>
+                  <textarea
+                    rows={2}
+                    maxLength={1000}
+                    value={expectedBehavior}
+                    onChange={(e) => setExpectedBehavior(e.target.value)}
+                    placeholder="What should have happened?"
+                    className="sp-input w-full rounded-xl px-3.5 py-2 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="sp-text-secondary mb-1.5 block text-xs font-bold">
+                    Actual Behaviour
+                  </label>
+                  <textarea
+                    rows={2}
+                    maxLength={1000}
+                    value={actualBehavior}
+                    onChange={(e) => setActualBehavior(e.target.value)}
+                    placeholder="What happened instead?"
+                    className="sp-input w-full rounded-xl px-3.5 py-2 text-xs"
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+
+          <div>
+            <label className="sp-text-secondary mb-1.5 block text-xs font-bold">
+              Labels / Tags (optional, up to 5)
+            </label>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {tags.map((t) => (
+                <span
+                  key={t}
+                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 font-mono text-[11px] font-bold text-emerald-400"
+                >
+                  #{t}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setTags((prev) => prev.filter((x) => x !== t))
+                    }
+                    className="hover:text-rose-400"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </span>
+              ))}
+              {tags.length < 5 && (
+                <div className="flex items-center gap-1.5">
+                  <input
+                    value={tagDraft}
+                    onChange={(e) => setTagDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        addTag();
+                      }
+                    }}
+                    placeholder="e.g. mobile, oauth, ui"
+                    className="sp-input w-40 rounded-xl px-3 py-1.5 text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={addTag}
+                    className="sp-inset sp-text-primary inline-flex cursor-pointer items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-bold hover:border-emerald-500"
+                  >
+                    <Tag className="h-3 w-3 text-emerald-400" />
+                    Add
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </section>
+
+        <section className="sp-card space-y-4 rounded-3xl p-5 sm:p-6">
+          <div className="sp-text-primary text-xs font-extrabold uppercase tracking-wider">
+            3. Environment, Attachments &amp; Visibility
+          </div>
+
+          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+            <div>
+              <label className="sp-text-secondary mb-1.5 block text-xs font-bold">
+                Platform
+              </label>
+              <Select
                 value={platform}
                 onChange={setPlatform}
                 options={PLATFORM_OPTIONS}
               />
             </div>
+
+            <div>
+              <label className="sp-text-secondary mb-1.5 block text-xs font-bold">
+                Page URL (optional)
+              </label>
+              <input
+                value={pageUrl}
+                onChange={(e) => setPageUrl(e.target.value)}
+                placeholder="https://sse-..."
+                className="sp-input w-full rounded-xl px-3.5 py-2 font-mono text-xs"
+              />
+            </div>
           </div>
 
-          <div>
-            <label className="sp-text-muted mb-1 block text-[11px] font-semibold">
-              Affected Page URL (optional)
-            </label>
-            <input
-              value={pageUrl}
-              maxLength={400}
-              inputMode="url"
-              onChange={(e) => setPageUrl(e.target.value)}
-              placeholder="e.g. https://sse-rolelogic.vercel.app/dashboard/..."
-              className="sp-input w-full rounded-xl px-3 py-2 text-xs"
-            />
-          </div>
-        </div>
-
-        {/* Screenshot / Attachment Links */}
-        <div className="space-y-2">
-          <label className="sp-text-secondary block text-xs font-bold">
-            Screenshot or Log Links (optional, up to 5)
-          </label>
-          <div className="flex gap-2">
-            <input
-              value={attachmentInput}
-              onChange={(e) => setAttachmentInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  addAttachment();
-                }
-              }}
-              placeholder="https://cdn.discordapp.com/attachments/... or imgur link"
-              className="sp-input min-w-0 flex-1 rounded-xl px-3 py-2 text-xs"
-            />
-            <button
-              type="button"
-              onClick={addAttachment}
-              className="sp-inset sp-text-primary inline-flex shrink-0 items-center gap-1 rounded-xl px-3.5 py-2 text-xs font-bold hover:border-indigo-500"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Add
-            </button>
-          </div>
-          {attachments.length > 0 && (
-            <div className="space-y-1.5">
-              {attachments.map((url) => (
-                <div
-                  key={url}
-                  className="sp-inset flex items-center justify-between gap-2 rounded-xl px-3 py-1.5 text-xs"
-                >
-                  <span
-                    title={url}
-                    className="min-w-0 truncate font-mono text-[11px] text-indigo-400"
-                  >
-                    {url}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setAttachments((prev) => prev.filter((u) => u !== url))
-                    }
-                    aria-label="Remove attachment link"
-                    className="shrink-0 rounded-lg p-1 text-rose-400 hover:bg-rose-500/10 hover:text-rose-300"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              ))}
+          {guilds.length > 0 && (
+            <div>
+              <label className="sp-text-secondary mb-1.5 flex items-center gap-1.5 text-xs font-bold">
+                <Server className="h-3.5 w-3.5 text-emerald-400" />
+                Affected Discord Server (optional)
+              </label>
+              <Select
+                value={serverId}
+                onChange={(val) => {
+                  setServerId(val);
+                  const found = guilds.find((g) => g.id === val);
+                  setServerName(found?.name || "");
+                }}
+                options={guildOptions}
+                placeholder="Select Discord server..."
+              />
             </div>
           )}
-        </div>
 
-        {/* Visibility Checkbox (only for Bug / Feature) */}
-        {(type === "bug" || type === "feature") && (
-          <label className="sp-text-secondary flex items-center gap-2.5 text-xs">
-            <input
-              type="checkbox"
-              checked={isPublic}
-              onChange={(e) => setIsPublic(e.target.checked)}
-              className="h-4 w-4 accent-indigo-500"
-            />
-            List in Public Known Bugs tracker so other users can upvote if
-            affected (your email stays private).
-          </label>
-        )}
+          <div className="space-y-2">
+            <label className="sp-text-secondary block text-xs font-bold">
+              Screenshot or Log Links (optional, up to 5)
+            </label>
+            <div className="flex gap-2">
+              <input
+                value={attachmentInput}
+                onChange={(e) => setAttachmentInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    addAttachment();
+                  }
+                }}
+                placeholder="https://cdn.discordapp.com/... or screenshot URL"
+                className="sp-input min-w-0 flex-1 rounded-xl px-3.5 py-2 font-mono text-xs"
+              />
+              <button
+                type="button"
+                onClick={addAttachment}
+                className="sp-inset sp-text-primary inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-xl px-3.5 py-2 text-xs font-bold hover:border-emerald-500"
+              >
+                <Plus className="h-3.5 w-3.5 text-emerald-400" />
+                Attach
+              </button>
+            </div>
+            {attachments.length > 0 && (
+              <div className="space-y-1.5">
+                {attachments.map((url) => (
+                  <div
+                    key={url}
+                    className="sp-inset flex items-center justify-between gap-2 rounded-xl px-3 py-1.5 font-mono text-[11px]"
+                  >
+                    <span className="sp-text-secondary truncate">{url}</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setAttachments((prev) => prev.filter((u) => u !== url))
+                      }
+                      className="text-rose-400 hover:text-rose-300"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
 
-        <div className="flex justify-end pt-2">
+          <div className="sp-inset space-y-2.5 rounded-2xl p-4 text-xs">
+            <label className="sp-text-secondary flex cursor-pointer items-start gap-2.5">
+              <input
+                type="checkbox"
+                checked={includeDiagnostics}
+                onChange={(e) => setIncludeDiagnostics(e.target.checked)}
+                className="mt-0.5 h-4 w-4 shrink-0 accent-emerald-500"
+              />
+              <span>
+                <strong className="sp-text-primary">
+                  Include automatic device &amp; browser diagnostics
+                </strong>
+                <span className="sp-text-muted mt-0.5 block text-[11px]">
+                  Helps engineers reproduce mobile/desktop layout issues faster.
+                </span>
+              </span>
+            </label>
+
+            {type !== "security" ? (
+              <label className="sp-text-secondary flex cursor-pointer items-start gap-2.5">
+                <input
+                  type="checkbox"
+                  checked={isPublic}
+                  onChange={(e) => setIsPublic(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 shrink-0 accent-emerald-500"
+                />
+                <span>
+                  <strong className="sp-text-primary">
+                    List on the Public Bug Tracker &amp; Roadmap
+                  </strong>
+                  <span className="sp-text-muted mt-0.5 block text-[11px]">
+                    Others experiencing this can upvote (+1). Your email is
+                    always kept private.
+                  </span>
+                </span>
+              </label>
+            ) : (
+              <div className="flex items-center gap-2 font-semibold text-fuchsia-400">
+                <ShieldAlert className="h-4 w-4 shrink-0" />
+                Security tickets are strictly private to you and SSE Core Staff.
+              </div>
+            )}
+          </div>
+        </section>
+
+        <div className="flex flex-wrap items-center justify-end gap-3">
+          <Link
+            href="/"
+            className="sp-inset sp-text-secondary rounded-2xl px-5 py-2.5 text-xs font-bold"
+          >
+            Cancel
+          </Link>
           <button
             type="submit"
-            disabled={submitting || !appSlug}
-            className="inline-flex items-center gap-2 rounded-2xl bg-indigo-600 px-6 py-3 text-xs font-extrabold text-white shadow-lg shadow-indigo-600/25 hover:bg-indigo-500 disabled:opacity-50"
+            disabled={submitting}
+            className="inline-flex cursor-pointer items-center gap-2 rounded-2xl bg-emerald-600 px-6 py-3 text-xs font-extrabold text-white shadow-lg shadow-emerald-600/25 transition hover:bg-emerald-500 disabled:opacity-50"
           >
             {submitting ? (
               <Loader2 className="h-4 w-4 animate-spin" />
             ) : (
               <Send className="h-4 w-4" />
             )}
-            Submit {type === "bug" ? "Bug Report" : "Ticket"}
+            {submitting ? "Submitting Ticket..." : "Submit Ticket"}
           </button>
         </div>
       </form>
@@ -662,11 +768,7 @@ function ReportFormInner() {
 export default function ReportPage() {
   return (
     <Suspense
-      fallback={
-        <div className="sp-text-muted py-20 text-center text-sm">
-          Loading report form...
-        </div>
-      }
+      fallback={<div className="sp-card mx-auto h-96 max-w-4xl animate-pulse rounded-3xl" />}
     >
       <ReportFormInner />
     </Suspense>

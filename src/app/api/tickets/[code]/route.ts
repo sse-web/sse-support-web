@@ -1,7 +1,7 @@
-// @route-desc: View, update status/severity/visibility, or delete a specific support ticket.
-import { safeDecodeParam } from "@/lib/params";
-import { NextResponse } from "next/server";
+// @route-desc: View, update status/severity/tags/rating/visibility, or delete a specific support ticket.
+import { after, NextResponse } from "next/server";
 import { z } from "zod";
+import { safeDecodeParam } from "@/lib/params";
 import { getAppBaseUrl, getSession } from "@/lib/auth";
 import { getSupportCollections } from "@/lib/mongodb";
 import { sendSupportEmail } from "@/lib/notifications";
@@ -20,6 +20,9 @@ const patchSchema = z.object({
   severity: z.enum(["low", "medium", "high", "critical"]).optional(),
   isPublic: z.boolean().optional(),
   assignToMe: z.boolean().optional(),
+  tags: z.array(z.string().trim().min(1).max(28)).max(8).optional(),
+  rating: z.number().int().min(1).max(5).optional(),
+  ratingComment: z.string().trim().max(400).optional(),
 });
 
 export async function GET(
@@ -55,7 +58,7 @@ export async function GET(
   const msgDocs = await messages
     .find(msgFilter)
     .sort({ createdAt: 1 })
-    .limit(200)
+    .limit(250)
     .toArray();
 
   return NextResponse.json(
@@ -67,6 +70,7 @@ export async function GET(
       messages: msgDocs.map(serializeMessage),
       canReply: Boolean(isOwner || isStaff),
       canManage: isStaff,
+      isOwner,
     },
     { headers: NO_CACHE }
   );
@@ -85,7 +89,7 @@ export async function PATCH(
 
   const { code } = await context.params;
   const ticketCode = safeDecodeParam(code).trim().toUpperCase();
-  const { tickets } = await getSupportCollections();
+  const { tickets, messages } = await getSupportCollections();
   const doc = await tickets.findOne({ ticketCode });
   if (!doc) {
     return NextResponse.json({ error: "Ticket not found." }, { status: 404, headers: NO_CACHE });
@@ -104,25 +108,80 @@ export async function PATCH(
   }
 
   const d = parsed.data;
-  const updates: Record<string, unknown> = { updatedAt: new Date() };
+  const now = new Date();
+  const updates: Record<string, unknown> = { updatedAt: now };
+  const eventLines: string[] = [];
 
   if (isStaff) {
-    if (d.status !== undefined) updates.status = d.status;
-    if (d.severity !== undefined) updates.severity = d.severity;
-    if (d.isPublic !== undefined) updates.isPublic = d.isPublic;
+    if (d.status !== undefined && d.status !== doc.status) {
+      updates.status = d.status;
+      eventLines.push(
+        `changed status from ${String(doc.status || "open").replace("_", " ")} to ${d.status.replace("_", " ")}`
+      );
+    }
+    if (d.severity !== undefined && d.severity !== doc.severity) {
+      updates.severity = d.severity;
+      eventLines.push(`set severity to ${d.severity}`);
+    }
+    if (d.isPublic !== undefined && d.isPublic !== doc.isPublic) {
+      updates.isPublic = d.isPublic;
+      eventLines.push(
+        d.isPublic
+          ? "made this issue visible on the public tracker"
+          : "changed visibility to private"
+      );
+    }
     if (d.assignToMe !== undefined) {
       updates.assignedTo = d.assignToMe
         ? { userId: sess.user.sub, name: sess.user.name }
         : null;
+      eventLines.push(
+        d.assignToMe ? "claimed this ticket" : "unassigned this ticket"
+      );
+    }
+    if (d.tags !== undefined) {
+      updates.tags = Array.from(new Set(d.tags.map((t) => t.toLowerCase())));
     }
   } else {
-    // Reporters can mark their own ticket resolved or reopen it
     if (d.status === "resolved" || d.status === "open") {
-      updates.status = d.status;
+      if (d.status !== doc.status) {
+        updates.status = d.status;
+        eventLines.push(
+          d.status === "resolved"
+            ? "marked this ticket as resolved"
+            : "reopened this ticket"
+        );
+      }
     }
   }
 
+  if (isOwner && d.rating !== undefined) {
+    updates.rating = d.rating;
+    if (d.ratingComment !== undefined) {
+      updates.ratingComment = d.ratingComment || null;
+    }
+    eventLines.push(`rated support ${d.rating}/5 ★`);
+  }
+
   await tickets.updateOne({ _id: doc._id }, { $set: updates });
+
+  if (eventLines.length > 0) {
+    await messages.insertOne({
+      ticketCode,
+      kind: "event",
+      body: `${sess.user.name} ${eventLines.join(" · ")}.`,
+      attachments: [],
+      internalNote: false,
+      author: {
+        userId: sess.user.sub,
+        name: sess.user.name,
+        image: sess.user.image,
+        role: sess.user.sseRole || "member",
+        isStaff,
+      },
+      createdAt: now,
+    });
+  }
 
   if (
     isStaff &&
@@ -130,16 +189,24 @@ export async function PATCH(
     d.status !== doc.status &&
     typeof doc.reporter?.email === "string"
   ) {
-    const ticketUrl = `${getAppBaseUrl()}/tickets/${encodeURIComponent(ticketCode)}`;
-    await sendSupportEmail({
-      to: doc.reporter.email,
-      subject: `[${ticketCode}] Status updated to ${d.status.replace("_", " ")}`,
-      tag: "support-ticket-status",
-      heading: `Ticket ${ticketCode} Updated`,
-      message: `Hi ${String(doc.reporter?.name || "there")},\n\nYour ${String(doc.appName || "SSE")} ticket "${String(doc.title || "")}" is now marked as: ${d.status.replace("_", " ").toUpperCase()}.`,
-      actionLabel: "Open Ticket",
-      actionUrl: ticketUrl,
-      accentColor: d.status === "resolved" ? "#10b981" : "#6366f1",
+    const ticketUrl = `${getAppBaseUrl(req)}/tickets/${encodeURIComponent(ticketCode)}`;
+    const recipient = doc.reporter.email;
+    const reporterName = String(doc.reporter?.name || "there");
+    const appName = String(doc.appName || "SSE");
+    const title = String(doc.title || "");
+    const nextStatus = d.status;
+
+    after(async () => {
+      await sendSupportEmail({
+        to: recipient,
+        subject: `[${ticketCode}] Status updated to ${nextStatus.replace("_", " ")}`,
+        tag: "support-ticket-status",
+        heading: `Ticket ${ticketCode} Updated`,
+        message: `Hi ${reporterName},\n\nYour ${appName} ticket "${title}" is now marked as: ${nextStatus.replace("_", " ").toUpperCase()}.`,
+        actionLabel: "Open Ticket",
+        actionUrl: ticketUrl,
+        accentColor: nextStatus === "resolved" ? "#10b981" : "#6366f1",
+      });
     });
   }
 
