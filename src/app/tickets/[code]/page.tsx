@@ -259,7 +259,7 @@ export default function TicketDetailPage() {
         </Link>
 
         <div className="flex items-center gap-2">
-          <CopyButton text={ticket.ticketCode} label={ticket.ticketCode} />
+          <CopyButton value={ticket.ticketCode} label={ticket.ticketCode} />
           {ticket.isPublic && (
             <button
               type="button"

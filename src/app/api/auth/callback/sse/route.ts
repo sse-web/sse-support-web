@@ -262,10 +262,11 @@ export async function GET(req: Request) {
     }
 
     const tokenData = attempt.data;
+    const accessToken = attempt.data.access_token;
     const userRes = await fetch(`${accountsBase}/api/auth/oauth2/userinfo`, {
       method: "GET",
       headers: {
-        Authorization: `Bearer ${tokenData.access_token}`,
+        Authorization: `Bearer ${accessToken}`,
         Accept: "application/json",
       },
       cache: "no-store",
@@ -340,7 +341,7 @@ export async function GET(req: Request) {
           ssePermissions,
         }),
       },
-      accessToken: tokenData.access_token,
+      accessToken,
       refreshToken: tokenData.refresh_token || null,
       scopes: grantedScopes,
       expiresAt: Date.now() + 1000 * 60 * 60 * 24 * 30,

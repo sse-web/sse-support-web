@@ -925,13 +925,13 @@ function StaffDeskInner() {
                       <code className="sp-text-secondary truncate font-mono text-[10px]">
                         {hubUrl}
                       </code>
-                      <CopyButton text={hubUrl} label="Hub" />
+                      <CopyButton value={hubUrl} label="Hub" />
                     </div>
                     <div className="flex items-center justify-between gap-2">
                       <code className="sp-text-muted truncate font-mono text-[10px]">
                         {bugUrl}
                       </code>
-                      <CopyButton text={bugUrl} label="Bug" />
+                      <CopyButton value={bugUrl} label="Bug" />
                     </div>
                   </div>
                 );
